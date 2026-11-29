@@ -551,6 +551,38 @@ namespace SettingsMenu {
             ImGui::Unindent();
         }
 
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.LegendHeader").c_str())) {
+            ImGui::Indent();
+            const std::string bgGlobal = LocalizationManager::Get("Settings.LegendBgGlobal");
+            const std::string bgOwn    = LocalizationManager::Get("Settings.LegendBgOwn");
+            const std::string bgImage  = LocalizationManager::Get("Settings.LegendBgImage");
+            const std::string bgNone   = LocalizationManager::Get("Settings.LegendBgNone");
+            const char* bgModes[] = { bgGlobal.c_str(), bgOwn.c_str(), bgImage.c_str(), bgNone.c_str() };
+            ImGui::Combo(LocalizationManager::Get("Settings.LegendBackground").c_str(), &settings->legendBgMode,
+                         bgModes, IM_ARRAYSIZE(bgModes));
+            if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::OwnColor)) {
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Background") + "##legend").c_str(),
+                                       settings->legendBgR, settings->legendBgG, settings->legendBgB, settings->legendBgA);
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Border") + "##legend").c_str(),
+                                       settings->legendBorderR, settings->legendBorderG, settings->legendBorderB,
+                                       settings->legendBorderA);
+            } else if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::Image)) {
+                RenderBackgroundPicker("LegendBgPicker", settings->legendBgIndex,
+                                       BackgroundManager::Type::ListPanel);
+            }
+            MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.LegendTextColor") + "##legend").c_str(),
+                                   settings->legendTextR, settings->legendTextG, settings->legendTextB);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.LegendIconSize") + "##legend").c_str(), &settings->legendIconSizePct, 50, 400, "%d%%");
+            ImGui::Checkbox(LocalizationManager::Get("Settings.LegendIconDiscs").c_str(), &settings->legendIconDiscs);
+            if (settings->legendIconDiscs) {
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendDiscColor") + "##legend").c_str(),
+                                       settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendRingColor") + "##legend").c_str(),
+                                       settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
+            }
+            ImGui::Unindent();
+        }
+
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.StatCardHeader").c_str())) {
             ImGui::Indent();
             PanelStatCard(settings);

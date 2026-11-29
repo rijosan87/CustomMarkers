@@ -54,6 +54,12 @@ namespace {
         return *reinterpret_cast<const std::uint8_t*>(lmBase + kLocalMapModeOffset) != 1;
     }
 
+    struct ServiceEntry {
+        const char* key;
+        const char* icon;
+        int         count;
+    };
+
     struct CardScreenRect {
         bool             valid        = false;
         bool             isDiscovered = true;
@@ -77,8 +83,8 @@ namespace {
         // Resolved with the identity. Empty text or bossState -1 = no row.
         bool             posInMapFrame = false;
         std::string      distanceText;
-        std::string      servicesText;
-        std::string      homesText;
+        std::vector<ServiceEntry> services;
+        std::vector<std::string>  homes;
         std::string      questsText;
         std::string      companionsText;
         std::string      spouseText;
@@ -354,17 +360,18 @@ namespace {
     struct ServiceDef {
         RE::FormID  kw;
         const char* key;
+        const char* icon;
     };
     // LocTypeStables is KeywordsFixed.esp, not vanilla: left out.
     constexpr RE::FormID kLocTypeStore = 0x0001CB86;
     constexpr ServiceDef kServices[] = {
-        { 0x0001CB87,    "StatCard.Service.Inn" },
-        { kLocTypeStore, "StatCard.Service.Store" },
-        { 0x0001CD56,    "StatCard.Service.Temple" },
-        { 0x0001CD5A,    "StatCard.Service.Guild" },
-        { 0x0001CD55,    "StatCard.Service.Barracks" },
-        { 0x0001CD59,    "StatCard.Service.Jail" },
-        { 0x0001CD57,    "StatCard.Service.Castle" },
+        { 0x0001CB87,    "StatCard.Service.Inn", "drink" },
+        { kLocTypeStore, "StatCard.Service.Store", "shop" },
+        { 0x0001CD56,    "StatCard.Service.Temple", "temple" },
+        { 0x0001CD5A,    "StatCard.Service.Guild", "guild" },
+        { 0x0001CD55,    "StatCard.Service.Barracks", "fort" },
+        { 0x0001CD59,    "StatCard.Service.Jail", "jail" },
+        { 0x0001CD57,    "StatCard.Service.Castle", "castle" },
     };
     constexpr RE::FormID kLocTypePlayerHouse = 0x000FC1A3;
     // LocTypeCity, LocTypeTown, LocTypeSettlement.
@@ -461,8 +468,8 @@ namespace {
         a_out.bounty = 0;
         a_out.posInMapFrame = false;
         a_out.distanceText.clear();
-        a_out.servicesText.clear();
-        a_out.homesText.clear();
+        a_out.services.clear();
+        a_out.homes.clear();
         a_out.questsText.clear();
         a_out.companionsText.clear();
         a_out.spouseText.clear();
@@ -505,8 +512,8 @@ namespace {
             a_out.bounty = g_identityCache.identity.bounty;
             a_out.posInMapFrame = g_identityCache.identity.posInMapFrame;
             a_out.distanceText = g_identityCache.identity.distanceText;
-            a_out.servicesText = g_identityCache.identity.servicesText;
-            a_out.homesText = g_identityCache.identity.homesText;
+            a_out.services = g_identityCache.identity.services;
+            a_out.homes = g_identityCache.identity.homes;
             a_out.questsText = g_identityCache.identity.questsText;
             a_out.companionsText = g_identityCache.identity.companionsText;
             a_out.spouseText = g_identityCache.identity.spouseText;
@@ -641,7 +648,7 @@ namespace {
                         }
                     }
 
-                    std::string svc;
+                    std::vector<ServiceEntry> svc;
                     for (const auto& def : kServices) {
                         auto* kw = RE::TESForm::LookupByID<RE::BGSKeyword>(def.kw);
                         if (!kw) continue;
@@ -650,25 +657,22 @@ namespace {
                             if (k->HasKeyword(kw)) ++n;
                         }
                         if (n == 0) continue;
-                        if (!svc.empty()) svc += ", ";
-                        svc += LocalizationManager::Get(def.key);
-                        if (def.kw == kLocTypeStore && n > 1) svc += std::format(" ({})", n);
+                        svc.push_back({ def.key, def.icon, def.kw == kLocTypeStore ? n : 1 });
                     }
-                    a_out.servicesText = std::move(svc);
+                    a_out.services = std::move(svc);
 
                     // Lists unbought houses too; ownership is not checked.
                     auto* homeKw = cityOrTown
                         ? RE::TESForm::LookupByID<RE::BGSKeyword>(kLocTypePlayerHouse) : nullptr;
                     if (homeKw) {
-                        std::string homes;
+                        std::vector<std::string> homes;
                         for (auto* k : kids) {
                             if (!k->HasKeyword(homeKw)) continue;
                             const char* nm = k->GetFullName();
                             if (!nm || !*nm) continue;
-                            if (!homes.empty()) homes += ", ";
-                            homes += nm;
+                            homes.emplace_back(nm);
                         }
-                        a_out.homesText = std::move(homes);
+                        a_out.homes = std::move(homes);
                     }
 
                     // Same place rule as Services. No place resolved = no companion row.
@@ -1321,45 +1325,74 @@ void HoverImageRenderer::Draw() {
     };
     std::vector<StatRow> rows;
 
-    if (set->statCardShowDetails && set->statCardShowType && !s.typeLabel.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Type"), s.typeLabel });
+    const bool showDetails = set->statCardShowDetails;
+    std::string subtitle;
+    if (showDetails && set->statCardShowType && !s.typeLabel.empty()) subtitle = s.typeLabel;
+    if (showDetails && set->statCardShowHold && !s.holdName.empty()) {
+        if (!subtitle.empty()) subtitle += " \xC2\xB7 ";
+        subtitle += s.holdName;
     }
-    if (set->statCardShowDetails && set->statCardShowHold && !s.holdName.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Hold"), s.holdName });
-    }
-    if (set->statCardShowDetails && set->statCardShowDistance && !s.distanceText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Distance"), s.distanceText });
-    }
+    const std::string distance = (showDetails && set->statCardShowDistance) ? s.distanceText : std::string{};
 
-    if (set->statCardShowDetails && set->statCardShowBounty && s.bounty > 0) {
-        // Raw number, no translation key: a bare "{}" key carries no translatable
-        // text, so it would be a key nobody can ever translate.
-        rows.push_back({ LocalizationManager::Get("StatCard.Bounty"),
-                         std::to_string(s.bounty) });
+    if (showDetails && set->statCardShowBounty && s.bounty > 0) {
+        rows.push_back({ LocalizationManager::Get("StatCard.Bounty"), std::to_string(s.bounty) });
     }
-
-    if (set->statCardShowDetails && set->statCardShowCleared && s.isCleared) {
+    if (showDetails && set->statCardShowCleared && s.isCleared) {
         rows.push_back({ LocalizationManager::Get("StatCard.Cleared"),
                          LocalizationManager::Get("StatCard.ClearedYes") });
     }
-    if (set->statCardShowDetails && set->statCardShowBoss && s.bossState >= 0) {
+    if (showDetails && set->statCardShowBoss && s.bossState >= 0) {
         rows.push_back({ LocalizationManager::Get("StatCard.Boss"),
                          LocalizationManager::Get(s.bossState ? "StatCard.BossDead" : "StatCard.BossAlive") });
     }
-    if (set->statCardShowDetails && set->statCardShowQuests && !s.questsText.empty()) {
+    if (showDetails && set->statCardShowQuests && !s.questsText.empty()) {
         rows.push_back({ LocalizationManager::Get("StatCard.Quests"), s.questsText });
     }
-    if (set->statCardShowDetails && set->statCardShowServices && !s.servicesText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Services"), s.servicesText });
-    }
-    if (set->statCardShowDetails && set->statCardShowPlayerHome && !s.homesText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.PlayerHome"), s.homesText });
-    }
-    if (set->statCardShowDetails && set->statCardShowSpouse && !s.spouseText.empty()) {
+    if (showDetails && set->statCardShowSpouse && !s.spouseText.empty()) {
         rows.push_back({ LocalizationManager::Get("StatCard.Spouse"), s.spouseText });
     }
-    if (set->statCardShowDetails && set->statCardShowCompanions && !s.companionsText.empty()) {
+    if (showDetails && set->statCardShowCompanions && !s.companionsText.empty()) {
         rows.push_back({ LocalizationManager::Get("StatCard.Companions"), s.companionsText });
+    }
+
+    struct ServiceDisc {
+        ID3D11ShaderResourceView* tex;
+        int count;
+        std::string name;
+    };
+    std::vector<ServiceDisc> serviceDiscs;
+    std::string serviceWords;
+    const bool showServices = showDetails && set->statCardShowServices && !s.services.empty();
+    if (showServices) {
+        for (const auto& e : s.services) {
+            if (auto* base = TextureManager::GetIconByName(e.icon)) {
+                serviceDiscs.push_back({ base, e.count, LocalizationManager::Get(e.key) });
+                continue;
+            }
+            if (!serviceWords.empty()) serviceWords += ", ";
+            serviceWords += LocalizationManager::Get(e.key);
+            if (e.count > 1) serviceWords += std::format(" ({})", e.count);
+        }
+    }
+
+    constexpr std::size_t kMaxHomes = 3;
+    std::string homesLine;
+    const bool showHomes = showDetails && set->statCardShowPlayerHome && !s.homes.empty();
+    if (showHomes) {
+        for (std::size_t i = 0; i < s.homes.size() && i < kMaxHomes; ++i) {
+            if (!homesLine.empty()) homesLine += ", ";
+            homesLine += s.homes[i];
+        }
+        if (s.homes.size() > kMaxHomes) {
+            const std::size_t rest = s.homes.size() - kMaxHomes;
+            std::string more;
+            try {
+                more = std::vformat(LocalizationManager::Get("StatCard.More"), std::make_format_args(rest));
+            } catch (...) {
+                more = "+" + std::to_string(rest);
+            }
+            homesLine += " " + more;
+        }
     }
 
     // Note: our own annotation, keyed by ref FormID. Runtime 0xFF... FormIDs are
@@ -1410,11 +1443,16 @@ void HoverImageRenderer::Draw() {
 
     const ImVec2 nameSz = nameFont->CalcTextSizeA(nameFS, FLT_MAX, 0.0f, s.name.c_str());
 
-    const float valueColX = kValueColEm * rowFS;
+    const ImVec2 subSz  = subtitle.empty() ? ImVec2{0,0} : measure(subtitle.c_str(), rowFS);
+    const ImVec2 distSz = distance.empty() ? ImVec2{0,0} : measure(distance.c_str(), rowFS);
+    const bool hasSubLine = !subtitle.empty() || !distance.empty();
+    const float subLineW  = subSz.x + distSz.x + ((!subtitle.empty() && !distance.empty()) ? kLabelGap * 2.0f : 0.0f);
+    const float lineH     = measure("Ag", rowFS).y;
+    const float headerH   = nameSz.y + (hasSubLine ? kRowGap + lineH : 0.0f);
 
-    // Wrapped lines start at valueX; the cap widens to fit the name and image minimum.
-    const float maxTextW = (std::max)({ kMaxTextW, nameSz.x, imgMinPanelW - kPadX * 2.0f });
-    const float lineH    = measure("Ag", rowFS).y;
+    const float maxTextW = (std::max)({ kMaxTextW, nameSz.x, subLineW, imgMinPanelW - kPadX * 2.0f });
+
+    const float valueColX = kValueColEm * rowFS;
     float rowsW = 0.0f;
     for (auto& r : rows) {
         const float labelW = measure(r.label.c_str(), rowFS).x;
@@ -1425,42 +1463,64 @@ void HoverImageRenderer::Draw() {
         rowsW = (std::max)(rowsW, r.valueX + vs.x);
     }
 
-    // Image minimum folds in so its width is a real note column.
-    float headerW = (std::max)({ nameSz.x, rowsW, imgMinPanelW - kPadX * 2.0f });
-    const float noteWrapW = (std::max)(kNoteWrapW, headerW);
-
-    const ImVec2 noteSz = note.empty() ? ImVec2{0,0}
-                                       : measure(note.c_str(), noteFS, noteWrapW);
-
-    const std::string notesLabel = note.empty() ? std::string{}
-                                                : LocalizationManager::Get("StatCard.Notes");
-    const ImVec2 notesLabelSz = notesLabel.empty() ? ImVec2{0,0}
-                                                   : measure(notesLabel.c_str(), rowFS);
-
-    float contentW = headerW;
-    contentW = (std::max)(contentW, noteSz.x);
-    contentW = (std::max)(contentW, notesLabelSz.x);
-
-    float contentH = nameSz.y;
-    // Per-row heights: a wrapped value makes its row taller.
-    for (const auto& r : rows) {
-        contentH += kRowGap + r.h;
+    constexpr int kDiscsPerRow = 4;
+    const float discD    = std::floor(2.2f * rowFS);
+    const float discGap  = std::floor(0.55f * rowFS);
+    const float plateFS  = rowFS * 0.72f;
+    const float nameFSsm = rowFS * 0.7f;
+    const float cellW    = std::floor((std::max)(discD * 1.4f, 3.2f * rowFS));
+    const float nameH    = measure("Ag", nameFSsm).y;
+    const float cellH    = discD + kRowGap + nameH;
+    const std::string servicesLabel = showServices ? LocalizationManager::Get("StatCard.Services") : std::string{};
+    const ImVec2 servicesLabelSz = servicesLabel.empty() ? ImVec2{0,0} : measure(servicesLabel.c_str(), rowFS);
+    const int discCount = static_cast<int>(serviceDiscs.size());
+    const int discRows = discCount == 0 ? 0 : (discCount + kDiscsPerRow - 1) / kDiscsPerRow;
+    const float discsW = discCount == 0 ? 0.0f
+        : static_cast<float>((std::min)(discCount, kDiscsPerRow)) * cellW;
+    const float discsH = discRows == 0 ? 0.0f : static_cast<float>(discRows) * (cellH + discGap) - discGap;
+    const ImVec2 serviceWordsSz = serviceWords.empty() ? ImVec2{0,0} : measure(serviceWords.c_str(), rowFS, maxTextW);
+    float servicesH = 0.0f;
+    if (showServices) {
+        servicesH = kSepGap + servicesLabelSz.y + kRowGap + discsH;
+        if (!serviceWords.empty()) servicesH += (discsH > 0.0f ? kRowGap : 0.0f) + serviceWordsSz.y;
     }
+
+    const std::string homesLabel = showHomes ? LocalizationManager::Get("StatCard.PlayerHome") : std::string{};
+    const ImVec2 homesLabelSz = homesLabel.empty() ? ImVec2{0,0} : measure(homesLabel.c_str(), rowFS);
+    const float homesFS = rowFS * 0.85f;
+    const ImVec2 homesSz = homesLine.empty() ? ImVec2{0,0} : measure(homesLine.c_str(), homesFS, maxTextW);
+    const float homesH = showHomes ? kSepGap + homesLabelSz.y + kRowGap + homesSz.y : 0.0f;
+
+    const float headerW = (std::max)({ nameSz.x, subLineW, rowsW, discsW, serviceWordsSz.x, servicesLabelSz.x,
+                                       homesSz.x, homesLabelSz.x, imgMinPanelW - kPadX * 2.0f });
+    const float noteWrapW = (std::max)(kNoteWrapW, headerW);
+    const ImVec2 noteSz = note.empty() ? ImVec2{0,0} : measure(note.c_str(), noteFS, noteWrapW);
+    const std::string notesLabel = note.empty() ? std::string{} : LocalizationManager::Get("StatCard.Notes");
+    const ImVec2 notesLabelSz = notesLabel.empty() ? ImVec2{0,0} : measure(notesLabel.c_str(), rowFS);
+
+    const float contentW = (std::max)({ headerW, noteSz.x, notesLabelSz.x });
+
+    float contentH = headerH;
+    if (!rows.empty()) contentH += kSepGap;
+    for (const auto& r : rows) contentH += kRowGap + r.h;
+    contentH += servicesH + homesH;
     if (!note.empty())     contentH += kSepGap + 1.0f * geometryScale + kSepGap +
                                        notesLabelSz.y + kRowGap + noteSz.y;
 
     const float panelW = contentW + kPadX * 2.0f;
     const float panelH = contentH + kPadY * 2.0f;
 
-    const auto* place = Settings::GetSingleton();
-    const float offX = static_cast<float>(place->statCardOffsetX) * geometryScale;
-    const float offY = static_cast<float>(place->statCardOffsetY) * geometryScale;
+    const float imgH = imgSrv ? panelW / imgAspect : 0.0f;
+    const float imgAbovePanel = imgSrv ? (std::max)(0.0f, imgH - (kPadY + headerH)) : 0.0f;
+
+    const float offX = static_cast<float>(set->statCardOffsetX) * geometryScale;
+    const float offY = static_cast<float>(set->statCardOffsetY) * geometryScale;
 
     float px, py;
-    switch (place->statCardAnchor) {
+    switch (set->statCardAnchor) {
         case 1:  // Bottom
             px = pinX - panelW * 0.5f;
-            py = pinY + kPinGap;
+            py = pinY + kPinGap + imgAbovePanel;
             break;
         case 2:  // Left
             px = pinX - kPinGap - panelW;
@@ -1480,88 +1540,119 @@ void HoverImageRenderer::Draw() {
 
     const float kEdge = 8.0f * geometryScale;
     px = std::clamp(px, kEdge, (std::max)(kEdge, disp.x - panelW - kEdge));
-    py = std::clamp(py, kEdge, (std::max)(kEdge, disp.y - panelH - kEdge));
-
-    constexpr float a = 1.0f;
+    py = std::clamp(py, kEdge + imgAbovePanel, (std::max)(kEdge + imgAbovePanel, disp.y - panelH - kEdge));
 
     const ImVec2 pMin{ px, py };
     const ImVec2 pMax{ px + panelW, py + panelH };
 
-    // MapTheme tokens are already ImU32 (IM_COL32), not ImVec4. Scale the alpha
-    // byte in place; no ColorConvertFloat4ToU32 needed.
-    auto withA = [a](ImU32 c) -> ImU32 {
-        const float ca = static_cast<float>((c >> IM_COL32_A_SHIFT) & 0xFF) * a;
-        return (c & ~IM_COL32_A_MASK) |
-               (static_cast<ImU32>(ca) << IM_COL32_A_SHIFT);
-    };
+    const ImU32 colName  = IM_COL32(set->titleColorR, set->titleColorG, set->titleColorB, 255);
+    const ImU32 colBody  = IM_COL32(set->bodyColorR, set->bodyColorG, set->bodyColorB, 255);
+    const ImU32 colLabel = MapDraw::FadeAlpha(colBody, MapDraw::kLabelAlpha);
+    const ImU32 colSep   = MapTheme::kSeparator;
 
-    const ImU32 colName = withA(IM_COL32(set->titleColorR, set->titleColorG,
-                                         set->titleColorB, 255));
-    const ImU32 colBody = withA(IM_COL32(set->bodyColorR, set->bodyColorG,
-                                         set->bodyColorB, 255));
-
-    // A full-width image sits flush on top, so a border would split the card in two.
-    MapDraw::DrawPanelCard(dl, pMin, pMax, set->BgCol(), set->BorderCol(), a, geometryScale,
+    MapDraw::DrawPanelCard(dl, pMin, pMax, set->BgCol(), set->BorderCol(), 1.0f, geometryScale,
                            /*allowBorder=*/imgSrv == nullptr);
 
-    const ImU32 colSep   = withA(MapTheme::kSeparator);
-
     auto* font = ImGui::GetFont();
+    const float tx = px + kPadX;
     float cy = py + kPadY;
 
-    const float tx = px + kPadX;
+    if (imgSrv) {
+        const float imgBottom = py + kPadY + headerH;
+        const float imgTop    = imgBottom - imgH;
+        const float imgA = std::clamp(set->markerImageAlpha, 0.0f, 1.0f);
+        dl->AddImage(reinterpret_cast<ImTextureID>(imgSrv), { px, imgTop }, { px + panelW, imgBottom },
+                     { 0.0f, 0.0f }, { 1.0f, 1.0f }, IM_COL32(255, 255, 255, static_cast<int>(255 * imgA)));
 
-    // Name (header).
-    {
+        const ImU32 bgSolid = set->BgCol() | IM_COL32_A_MASK;
+        const ImU32 bgClear = bgSolid & ~IM_COL32_A_MASK;
+        const ImU32 bgMid   = MapDraw::WithAlpha(bgSolid, 0.8f);
+        const float fadeTop = (std::max)(imgTop, imgBottom - (std::max)(imgH * 0.6f, headerH + kPadY * 2.0f));
+        const float fadeMid = (std::max)(fadeTop, py + kPadY - kRowGap * 2.0f);
+        dl->AddRectFilledMultiColor({ px, fadeTop }, { px + panelW, fadeMid }, bgClear, bgClear, bgMid, bgMid);
+        dl->AddRectFilledMultiColor({ px, fadeMid }, { px + panelW, imgBottom }, bgMid, bgMid, bgSolid, bgSolid);
+
+        const float tailBottom = (std::min)(imgBottom + 32.0f * geometryScale, pMax.y);
+        dl->AddRectFilledMultiColor({ px, imgBottom }, { px + panelW, tailBottom }, bgSolid, bgSolid, bgClear, bgClear);
+    }
         // Was a single hard 1px offset copy; now the shared spread shadow so the
         // card header matches the list panel and Legend headings.
         MapDraw::DrawTextShadowed(dl, nameFont, nameFS, { tx, cy }, colName, s.name.c_str());
         cy += nameSz.y;
+
+    if (hasSubLine) {
+        cy += kRowGap;
+        if (!subtitle.empty()) dl->AddText(font, rowFS, { tx, cy }, colLabel, subtitle.c_str());
+        if (!distance.empty()) dl->AddText(font, rowFS, { px + panelW - kPadX - distSz.x, cy }, colLabel, distance.c_str());
+        cy += lineH;
     }
 
-    const ImU32 colLabel = MapDraw::FadeAlpha(colBody, MapDraw::kLabelAlpha);
+    if (!rows.empty()) cy += kSepGap;
 
     for (const auto& r : rows) {
         cy += kRowGap;
         dl->AddText(font, rowFS, { tx, cy }, colLabel, r.label.c_str());
-
-        // valueX and wrap come from the measure pass so draw cannot drift from it.
-        dl->AddText(font, rowFS, { tx + r.valueX, cy }, colBody,
-                    r.value.c_str(), nullptr, r.wrap);
+        dl->AddText(font, rowFS, { tx + r.valueX, cy }, colBody, r.value.c_str(), nullptr, r.wrap);
 
         cy += r.h;
+    }
+
+    if (showServices) {
+        cy += kSepGap;
+        dl->AddText(font, rowFS, { tx, cy }, colLabel, servicesLabel.c_str());
+        cy += servicesLabelSz.y + kRowGap;
+
+        const float radius = discD * 0.5f;
+        const int iconPx = (std::max)(8, static_cast<int>(std::round(radius * 1.36f)));
+        for (int i = 0; i < discCount; ++i) {
+            const auto& d = serviceDiscs[i];
+            const float cellX = tx + static_cast<float>(i % kDiscsPerRow) * cellW;
+            const float cellY = cy + static_cast<float>(i / kDiscsPerRow) * (cellH + discGap);
+            const ImVec2 c{ std::floor(cellX + cellW * 0.5f), std::floor(cellY + radius) };
+            auto* tex = TextureManager::GetIconAtPixelSize(d.tex, iconPx);
+            MapDraw::DrawIconDisc(dl, c, radius, tex, colBody, MapTheme::kDiscRing, d.count, font, plateFS);
+
+            const float nameW = measure(d.name.c_str(), nameFSsm).x;
+            const float nameY = cellY + discD + kRowGap;
+            std::string shown = d.name;
+            float shownW = nameW;
+            if (shownW > cellW) {
+                const std::string dots = "â¦";
+                while (!shown.empty()) {
+                    std::size_t cut = shown.size() - 1;
+                    while (cut > 0 && (static_cast<unsigned char>(shown[cut]) & 0xC0) == 0x80) --cut;
+                    shown.erase(cut);
+                    shownW = measure((shown + dots).c_str(), nameFSsm).x;
+                    if (shownW <= cellW) break;
+                }
+                shown += dots;
+            }
+            dl->AddText(font, nameFSsm, { std::floor(cellX + (cellW - shownW) * 0.5f), nameY }, colLabel, shown.c_str());
+        }
+        cy += discsH;
+        if (!serviceWords.empty()) {
+            if (discsH > 0.0f) cy += kRowGap;
+            dl->AddText(font, rowFS, { tx, cy }, colBody, serviceWords.c_str(), nullptr, maxTextW);
+            cy += serviceWordsSz.y;
+        }
+    }
+
+    if (showHomes) {
+        cy += kSepGap;
+        dl->AddText(font, rowFS, { tx, cy }, colLabel, homesLabel.c_str());
+        cy += homesLabelSz.y + kRowGap;
+        dl->AddText(font, homesFS, { tx, cy }, colBody, homesLine.c_str(), nullptr, maxTextW);
+        cy += homesSz.y;
     }
 
     if (!note.empty()) {
         cy += kSepGap;
         dl->AddLine({ px + kPadX, cy }, { px + panelW - kPadX, cy }, colSep, 1.0f * geometryScale);
         cy += 1.0f * geometryScale + kSepGap;
-
-        dl->AddText(font, rowFS, { tx, cy },
-                    MapDraw::FadeAlpha(colBody, MapDraw::kLabelAlpha),
-                    notesLabel.c_str());
+        dl->AddText(font, rowFS, { tx, cy }, colLabel, notesLabel.c_str());
         cy += notesLabelSz.y + kRowGap;
-
-        dl->AddText(font, noteFS, { tx, cy }, colBody,
-                    note.c_str(), nullptr, noteWrapW);
+        dl->AddText(font, noteFS, { tx, cy }, colBody, note.c_str(), nullptr, noteWrapW);
     }
-
-    if (!imgSrv) {
-        return;
-    }
-
-    // The minimum width already widened the card, so the image fills it.
-    const float imgW = panelW;
-    const float imgH = imgW / imgAspect;
-    const float imgX = px;
-
-    // Multiplied into the card's own fade alpha, never replacing it, so the
-    // image still fades in/out with the panel instead of popping.
-    const float imgA = a * std::clamp(set->markerImageAlpha, 0.0f, 1.0f);
-    const ImU32 tint = IM_COL32(255, 255, 255, static_cast<int>(255 * imgA));
-    dl->AddImage(reinterpret_cast<ImTextureID>(imgSrv),
-                 { imgX, py - imgH }, { imgX + imgW, py },
-                 { 0.0f, 0.0f }, { 1.0f, 1.0f }, tint);
 }
 
 void HoverImageRenderer::OpenContextMenu() {

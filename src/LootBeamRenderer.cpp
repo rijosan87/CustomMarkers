@@ -38,8 +38,15 @@ namespace {
     std::mutex g_freshKillMutex;
     std::unordered_map<RE::FormID, Clock::time_point> g_freshKills;
 
+    constexpr float kDroppedBeamDelaySeconds = 1.5f;
+
     std::mutex                     g_droppedWeaponsMutex;
-    std::unordered_set<RE::FormID> g_droppedWeapons;
+    std::unordered_map<RE::FormID, Clock::time_point> g_droppedWeapons;
+
+    Clock::time_point DroppedBeamShowTime() {
+        return Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                  std::chrono::duration<float>(kDroppedBeamDelaySeconds));
+    }
 
     bool IsTrackedDroppedWeapon(RE::FormID a_formID) {
         std::scoped_lock lock(g_droppedWeaponsMutex);
@@ -125,7 +132,7 @@ namespace {
                 if (ref) {
                     {
                         std::scoped_lock lock(g_droppedWeaponsMutex);
-                        g_droppedWeapons.insert(ref->GetFormID());
+                        g_droppedWeapons.try_emplace(ref->GetFormID(), DroppedBeamShowTime());
                     }
                     if (log) {
                         SKSE::log::info("LootBeam DROP RESOLVED: item={:08X} ref={:08X}",
@@ -564,7 +571,6 @@ namespace {
         return true;
     }
 
-
     // Colour per CATEGORY, three values, not per subtype and not per rarity.
     // Corpses read warm-red, containers gold, loose loot blue-white.
     void ColoursFor(EntityMarkerSource::Category a_cat,
@@ -681,15 +687,17 @@ namespace {
         auto* s = Settings::GetSingleton();
         if (!s || !s->lootBeamTrackDroppedWeapons) return;
 
-        std::vector<RE::FormID> ids;
+        std::vector<std::pair<RE::FormID, Clock::time_point>> ids;
         {
             std::scoped_lock lock(g_droppedWeaponsMutex);
             if (g_droppedWeapons.empty()) return;
             ids.assign(g_droppedWeapons.begin(), g_droppedWeapons.end());
         }
 
+        const auto now = Clock::now();
+
         std::vector<RE::FormID> gone;
-        for (const auto id : ids) {
+        for (const auto& [id, showAt] : ids) {
             auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
             if (!ref || ref->IsDeleted() || ref->IsMarkedForDeletion() || ref->IsDisabled()) {
                 gone.push_back(id);
@@ -698,6 +706,7 @@ namespace {
             // No 3D = unloaded or far away. Keep tracking; the player may come back.
             if (!ref->Get3D()) continue;
             if (!a_isExterior && ref->GetParentCell() != a_cell) continue;
+            if (now < showAt) continue;
 
             const auto existing = std::ranges::find(g_beams, id, &CachedBeam::formID);
             if (existing != g_beams.end()) {
@@ -860,7 +869,7 @@ RE::BSEventNotifyControl LootBeamRenderer::ProcessEvent(
             }
             if (dropped) {
                 std::scoped_lock lock(g_droppedWeaponsMutex);
-                g_droppedWeapons.insert(dropped->GetFormID());
+                g_droppedWeapons.try_emplace(dropped->GetFormID(), DroppedBeamShowTime());
             } else if (settings && settings->lootBeamTrackDroppedWeapons) {
                 std::scoped_lock lock(g_droppedWeaponsMutex);
                 g_pendingDrops.push_back({ a_event->baseObj,

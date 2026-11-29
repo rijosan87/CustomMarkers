@@ -177,6 +177,18 @@ void Settings::Load() {
 
     listPanelUseCustomBg = (ini.GetLongValue("ListPanel", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L) != 0);
     listPanelBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("ListPanel", "BgIndex", listPanelBgIndex)));
+    {
+        const bool legacyImage = ini.GetLongValue("Filters", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L) != 0;
+        const long fallback = static_cast<long>(legacyImage ? LegendBg::Image : LegendBg::Global);
+        legendBgMode = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Filters", "BgMode", fallback)),
+                                  0, static_cast<std::int32_t>(LegendBg::None));
+    }
+    legendBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("Filters", "BgIndex", listPanelBgIndex)));
+    legendIconDiscs = (ini.GetLongValue("Filters", "IconDiscs", legendIconDiscs ? 1L : 0L) != 0);
+    ReadColor3Hex(ini, "Filters", "TextColor", nullptr, legendTextR, legendTextG, legendTextB);
+    legendIconSizePct = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Filters", "IconSizePct", legendIconSizePct)), 50, 400);
+    ReadColor4Hex(ini, "Filters", "IconDiscColor", nullptr, legendDiscR, legendDiscG, legendDiscB, legendDiscA);
+    ReadColor4Hex(ini, "Filters", "IconRingColor", nullptr, legendRingR, legendRingG, legendRingB, legendRingA);
 
     // Notes are free text and can run long, so they get their own scale.
     noteTextScale = std::clamp(static_cast<float>(ini.GetLongValue("StatCard", "NoteScale", static_cast<long>(noteTextScale * 100.0f + 0.5f))) / 100.0f, 0.5f, 3.0f);
@@ -501,6 +513,8 @@ void Settings::Load() {
     ReadColor3Hex(ini, "Appearance", "BodyColor", nullptr, bodyColorR, bodyColorG, bodyColorB);
     ReadColor4Hex(ini, "Appearance", "BgColor", nullptr, bgColorR, bgColorG, bgColorB, bgColorA);
     ReadColor4Hex(ini, "Appearance", "BorderColor", nullptr, borderColorR, borderColorG, borderColorB, borderColorA);
+    ReadColor4Hex(ini, "Filters", "BgColor", nullptr, legendBgR, legendBgG, legendBgB, legendBgA);
+    ReadColor4Hex(ini, "Filters", "BorderColor", nullptr, legendBorderR, legendBorderG, legendBorderB, legendBorderA);
     ReadColor4Hex(ini, "Appearance", "HighlightColor", nullptr, highlightColorR, highlightColorG, highlightColorB, highlightColorA);
     ReadColor4Hex(ini, "Appearance", "TabColor", nullptr, tabColorR, tabColorG, tabColorB, tabColorA);
 
@@ -570,6 +584,13 @@ void Settings::Save() {
     ini.SetLongValue("ListPanel", "MaxHeightPct", listPanelMaxHeightPct);
     ini.SetLongValue("ListPanel", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L);
     ini.SetLongValue("ListPanel", "BgIndex", listPanelBgIndex);
+    ini.SetLongValue("Filters", "BgMode", legendBgMode);
+    ini.SetLongValue("Filters", "BgIndex", legendBgIndex);
+    ini.SetLongValue("Filters", "IconDiscs", legendIconDiscs ? 1L : 0L);
+    WriteColor3Hex(ini, "Filters", "TextColor", legendTextR, legendTextG, legendTextB);
+    ini.SetLongValue("Filters", "IconSizePct", legendIconSizePct);
+    WriteColor4Hex(ini, "Filters", "IconDiscColor", legendDiscR, legendDiscG, legendDiscB, legendDiscA);
+    WriteColor4Hex(ini, "Filters", "IconRingColor", legendRingR, legendRingG, legendRingB, legendRingA);
     ini.SetLongValue("Appearance", "InterfaceScale", interfaceScale);
     ini.SetLongValue("Appearance", "TitleScale", static_cast<long>(titleScale * 100.0f + 0.5f));
     ini.SetLongValue("Appearance", "BodyScale", static_cast<long>(bodyScale * 100.0f + 0.5f));
@@ -831,6 +852,8 @@ void Settings::Save() {
     WriteColor3Hex(ini, "Appearance", "BodyColor", bodyColorR, bodyColorG, bodyColorB);
     WriteColor4Hex(ini, "Appearance", "BgColor", bgColorR, bgColorG, bgColorB, bgColorA);
     WriteColor4Hex(ini, "Appearance", "BorderColor", borderColorR, borderColorG, borderColorB, borderColorA);
+    WriteColor4Hex(ini, "Filters", "BgColor", legendBgR, legendBgG, legendBgB, legendBgA);
+    WriteColor4Hex(ini, "Filters", "BorderColor", legendBorderR, legendBorderG, legendBorderB, legendBorderA);
     WriteColor4Hex(ini, "Appearance", "HighlightColor", highlightColorR, highlightColorG, highlightColorB, highlightColorA);
     WriteColor4Hex(ini, "Appearance", "TabColor", tabColorR, tabColorG, tabColorB, tabColorA);
 

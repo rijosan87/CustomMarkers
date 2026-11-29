@@ -553,6 +553,38 @@ namespace SettingsMenuFramework {
             ImGuiMCP::Unindent();
         }
 
+        if (ImGuiMCP::CollapsingHeader(LocalizationManager::Get("Settings.LegendHeader").c_str())) {
+            ImGuiMCP::Indent();
+            const std::string bgGlobal = LocalizationManager::Get("Settings.LegendBgGlobal");
+            const std::string bgOwn    = LocalizationManager::Get("Settings.LegendBgOwn");
+            const std::string bgImage  = LocalizationManager::Get("Settings.LegendBgImage");
+            const std::string bgNone   = LocalizationManager::Get("Settings.LegendBgNone");
+            const char* bgModes[] = { bgGlobal.c_str(), bgOwn.c_str(), bgImage.c_str(), bgNone.c_str() };
+            ImGuiMCP::Combo(LocalizationManager::Get("Settings.LegendBackground").c_str(), &settings->legendBgMode,
+                            bgModes, 4);
+            if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::OwnColor)) {
+                ColorEdit4((LocalizationManager::Get("Settings.Background") + "##legend").c_str(),
+                           settings->legendBgR, settings->legendBgG, settings->legendBgB, settings->legendBgA);
+                ColorEdit4((LocalizationManager::Get("Settings.Border") + "##legend").c_str(),
+                           settings->legendBorderR, settings->legendBorderG, settings->legendBorderB,
+                           settings->legendBorderA);
+            } else if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::Image)) {
+                RenderBackgroundPickerCombo("##legendBgPicker", settings->legendBgIndex,
+                                            BackgroundManager::Type::ListPanel);
+            }
+            ColorEdit3((LocalizationManager::Get("Settings.LegendTextColor") + "##legend").c_str(),
+                       settings->legendTextR, settings->legendTextG, settings->legendTextB);
+            ImGuiMCP::SliderInt((LocalizationManager::Get("Settings.LegendIconSize") + "##legend").c_str(), &settings->legendIconSizePct, 50, 400, "%d%%");
+            ImGuiMCP::Checkbox(LocalizationManager::Get("Settings.LegendIconDiscs").c_str(), &settings->legendIconDiscs);
+            if (settings->legendIconDiscs) {
+                ColorEdit4((LocalizationManager::Get("Settings.LegendDiscColor") + "##legend").c_str(),
+                           settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
+                ColorEdit4((LocalizationManager::Get("Settings.LegendRingColor") + "##legend").c_str(),
+                           settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
+            }
+            ImGuiMCP::Unindent();
+        }
+
         if (ImGuiMCP::CollapsingHeader(LocalizationManager::Get("Settings.StatCardHeader").c_str())) {
             ImGuiMCP::Indent();
             PanelStatCard(settings);

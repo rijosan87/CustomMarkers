@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cfloat>
 #include <cstdio>
 #include <d3d11.h>
 #include <vector>
@@ -1362,6 +1363,42 @@ namespace MapDraw {
         const float peakX = a_min.x + (a_max.x - a_min.x) * 0.2f;
         dl->AddRectFilledMultiColor(a_min, ImVec2(peakX, a_max.y), clear, a_col, a_col, clear);
         dl->AddRectFilledMultiColor(ImVec2(peakX, a_min.y), a_max, a_col, clear, clear, a_col);
+    }
+
+    inline void DrawIconDisc(ImDrawList* dl, ImVec2 a_center, float a_radius, ID3D11ShaderResourceView* a_tex,
+                             ImU32 a_iconTint, ImU32 a_ringCol, int a_count,
+                             ImFont* a_font, float a_plateFS, float a_iconFrac = 0.68f,
+                             ImU32 a_fillCol = MapTheme::kDiscFill, float a_ringW = 0.0f) {
+        if (!dl) return;
+        dl->AddCircleFilled(a_center, a_radius, a_fillCol);
+        const float ringW = a_ringW > 0.0f ? a_ringW : (std::max)(1.0f, std::floor(a_radius * 0.08f));
+        dl->AddCircle(a_center, a_radius, a_ringCol, 0, ringW);
+        if (a_tex) {
+            const float half = std::floor(a_radius * a_iconFrac);
+            DrawIconFx(dl, a_tex, ImVec2(a_center.x - half, a_center.y - half),
+                       ImVec2(a_center.x + half, a_center.y + half), a_iconTint);
+        }
+        if (a_count <= 1 || !a_font) return;
+
+        char buf[12];
+        std::snprintf(buf, sizeof(buf), "%d", a_count);
+        const ImVec2 ts = a_font->CalcTextSizeA(a_plateFS, FLT_MAX, 0.0f, buf);
+        const float plateW = std::floor((std::max)(ts.x + a_plateFS * 0.5f, ts.y));
+        const float plateH = std::floor(ts.y);
+        const ImVec2 pMax(std::floor(a_center.x + a_radius + plateW * 0.3f),
+                          std::floor(a_center.y + a_radius + plateH * 0.15f));
+        const ImVec2 pMin(pMax.x - plateW, pMax.y - plateH);
+        dl->AddRectFilled(pMin, pMax, MapTheme::kPlateFill, 2.0f);
+        dl->AddRect(pMin, pMax, a_ringCol, 2.0f);
+        dl->AddText(a_font, a_plateFS, ImVec2(pMin.x + (plateW - ts.x) * 0.5f, pMin.y), a_iconTint, buf);
+    }
+
+    inline void DrawFadeStrip(ImDrawList* dl, ImVec2 a_min, ImVec2 a_max, ImU32 a_col, float a_solidFrac = 0.15f) {
+        if (!dl || a_max.x <= a_min.x) return;
+        const ImU32 clear = WithAlpha(a_col, 0.0f);
+        const float solidEnd = std::floor(a_min.x + (a_max.x - a_min.x) * a_solidFrac);
+        dl->AddRectFilled(a_min, ImVec2(solidEnd, a_max.y), a_col);
+        dl->AddRectFilledMultiColor(ImVec2(solidEnd, a_min.y), a_max, a_col, clear, clear, a_col);
     }
 
     inline void DrawChevronHandle(ImDrawList* dl, ImVec2 a_center, float a_size, float a_angle, ImU32 a_col) {

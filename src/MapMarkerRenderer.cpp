@@ -2944,14 +2944,24 @@ void MapMarkerRenderer::DrawFilterPanel() {
         // Keep the state linear, ease only at draw time (quadratic ease-out).
         const float easedOpen = 1.0f - (1.0f - _filterAnim) * (1.0f - _filterAnim);
 
-        if (wSize.x > 1.0f && wSize.y > 1.0f) {
+        using LegendBg = Settings::LegendBg;
+        const auto bgMode = static_cast<LegendBg>(settings->legendBgMode);
+        ID3D11ShaderResourceView* legendBg = nullptr;
+        if (bgMode == LegendBg::Image) {
+            legendBg = BackgroundManager::GetBackground(BackgroundManager::Type::ListPanel,
+                                                        settings->legendBgIndex);
+        }
+        const bool  ownColors = bgMode == LegendBg::OwnColor;
+        const ImU32 cardBg     = ownColors ? IM_COL32(settings->legendBgR, settings->legendBgG,
+                                                      settings->legendBgB, settings->legendBgA)
+                                           : settings->BgCol();
+        const ImU32 cardBorder = ownColors ? IM_COL32(settings->legendBorderR, settings->legendBorderG,
+                                                      settings->legendBorderB, settings->legendBorderA)
+                                           : settings->BorderCol();
+        const bool discRows = settings->legendIconDiscs;
+        if (bgMode != LegendBg::None && wSize.x > 1.0f && wSize.y > 1.0f) {
             ImDrawList* wdl = ImGui::GetWindowDrawList();
             wdl->PushClipRectFullScreen();
-            ID3D11ShaderResourceView* legendBg = nullptr;
-            if (settings->listPanelUseCustomBg) {
-                legendBg = BackgroundManager::GetBackground(BackgroundManager::Type::ListPanel,
-                                                            settings->listPanelBgIndex);
-            }
             const ImVec2 wMax(wPos.x + wSize.x, wPos.y + wSize.y);
             const float  artAlpha  = legendBg ? easedOpen : 0.0f;
             const float  cardAlpha = 1.0f - artAlpha;
@@ -2960,8 +2970,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
                 return (a_col & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
             };
             if (cardAlpha > 0.0f) {
-                MapDraw::DrawPanelCard(wdl, wPos, wMax, Fade(settings->BgCol(), cardAlpha),
-                                       Fade(settings->BorderCol(), cardAlpha), 1.0f, geometryScale);
+                MapDraw::DrawPanelCard(wdl, wPos, wMax, Fade(cardBg, cardAlpha),
+                                       Fade(cardBorder, cardAlpha), 1.0f, geometryScale);
             }
             if (artAlpha > 0.0f) {
                 wdl->AddImageRounded(reinterpret_cast<ImTextureID>(legendBg), wPos, wMax,
@@ -3000,16 +3010,18 @@ void MapMarkerRenderer::DrawFilterPanel() {
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // Legend rows are icon-led. The larger category art and its row receive
-        // full geometry scaling while text font response stays dampened.
-        const float iconSz        = std::floor(logicalBodyFS * 1.55f * geometryScale);  // category icon, left column
-        const float eyeSz         = logicalBodyFS * 1.05f * geometryScale;              // state icon, right column
+        const float iconScale     = static_cast<float>(std::clamp(settings->legendIconSizePct, 50, 400)) / 100.0f;
+        const float iconSz        = std::floor(logicalBodyFS * 1.55f * geometryScale * iconScale);
+        constexpr float kDiscIconFrac = 0.8f;
+        const float discRingW = (std::max)(2.0f, std::floor(iconSz * 0.5f * 0.08f) + 1.0f);
+        const ImU32 legendDisc = IM_COL32(settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
+        const ImU32 legendRing = IM_COL32(settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
         const float gap           = UIScale::Px(8.0f);                                  // icon -> label
         const float rowPadY       = UIScale::Px(3.0f);
         const float rowH          = (std::max)(fs, iconSz) + rowPadY * 2.0f;
+        const float tipOffset     = UIScale::Px(8.0f);
         const float hoverPadX     = UIScale::Px(4.0f);
         const float hoverRounding = UIScale::Px(3.0f);
-        const float tipOffset     = UIScale::Px(8.0f);
         const auto DrawLegendUnderline = [dl](float a_left, float a_right, float a_y,
                                                float a_opacity, std::uint8_t a_alpha) {
             if (a_right <= a_left) return;
@@ -3030,6 +3042,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
         // that same edge so the column doesn't jitter as counts change.
         float maxLabelW = 0.0f;
         std::vector<std::string> labels(static_cast<std::size_t>(FocusMode::kCount));
+        std::vector<int>         counts(static_cast<std::size_t>(FocusMode::kCount), 0);
         for (std::size_t i = 0; i < labels.size(); ++i) {
             const auto  mode     = static_cast<FocusMode>(i);
             const char* modeName = MarkerFilterHook::GetModeName(mode);
@@ -3038,9 +3051,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
             std::string label = LocalizationManager::GetSingleton()->GetLabel(
                 std::string{ "FilterMode." } + modeName);
             if (label.starts_with("FilterMode.")) label = modeName;
-            if (const auto n = MarkerFilterHook::GetModeCount(mode); n > 0) {
-                label += " (" + std::to_string(n) + ")";
-            }
+            counts[i] = static_cast<int>(MarkerFilterHook::GetModeCount(mode));
+            if (counts[i] > 0) label += " (" + std::to_string(counts[i]) + ")";
             labels[i]  = std::move(label);
             maxLabelW  = (std::max)(maxLabelW, ImGui::CalcTextSize(labels[i].c_str()).x);
         }
@@ -3049,7 +3061,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
             if (setLbl == "ListPanel.Settings") setLbl = "Settings";
             maxLabelW = (std::max)(maxLabelW, ImGui::CalcTextSize(setLbl.c_str()).x);
         }
-        const float rowWFull = iconSz + gap + maxLabelW + gap * 2.0f + eyeSz;
+        const float rowWFull = iconSz + gap + maxLabelW + gap;
         const float rowWIcon = (std::max)(iconSz, btnSz);
         const float rowW     = rowWIcon + (rowWFull - rowWIcon) * easedOpen;
 
@@ -3057,6 +3069,12 @@ void MapMarkerRenderer::DrawFilterPanel() {
         {
             const ImVec2 hMin = ImGui::GetCursorScreenPos();
             const float  hH   = (std::max)(btnSz, titleFs);
+
+            if (bgMode == LegendBg::None) {
+                const float bandBottom = hMin.y + hH + UIScale::Px(8.0f);
+                MapDraw::DrawPanelCard(hdrDl, wPos, ImVec2(wPos.x + wSize.x, bandBottom),
+                                       settings->BgCol(), settings->BorderCol(), 1.0f, geometryScale);
+            }
 
             const float bxExpanded  = hMin.x + rowW - btnSz;
             const float bxCollapsed = hMin.x + (iconSz - btnSz) * 0.5f;
@@ -3124,8 +3142,6 @@ void MapMarkerRenderer::DrawFilterPanel() {
         }
         ImGui::Spacing();
 
-        ID3D11ShaderResourceView* eyeSrv = TextureManager::GetIconByName("eye");
-
         std::string  tipText;
         ImVec2       tipAnchor{};
 
@@ -3145,31 +3161,42 @@ void MapMarkerRenderer::DrawFilterPanel() {
                 MarkerFilterHook::SetModeEnabled(mode, !on);
             }
 
-            if (hovered) {
-                dl->AddRectFilled(ImVec2(rowMin.x - hoverPadX, rowMin.y),
-                                  ImVec2(rowMin.x + rowW + hoverPadX, rowMin.y + rowH),
-                                  settings->HighlightCol(), hoverRounding);
-                if (easedOpen <= 0.02f) {
-                    tipText   = labels[i];
-                    tipAnchor = ImVec2(rowMin.x + rowW + tipOffset, rowMin.y);
-                }
+            if (hovered && easedOpen <= 0.02f) {
+                tipText   = labels[i];
+                tipAnchor = ImVec2(rowMin.x + rowW + tipOffset, rowMin.y);
             }
 
             const float    dim      = on ? 1.0f : 0.35f;
             const ImU32    iconTint = IM_COL32(255, 255, 255, static_cast<int>(255 * dim));
-            const ImU32    textCol  = on ? (hovered ? settings->BodyColHover() : settings->BodyCol())
+            const ImU32    textCol  = on ? (hovered ? settings->LegendTextColHover() : settings->LegendTextCol())
                                          : MapTheme::kMutedText;
 
-            // Category icon. Blank entries reserve the column so every label
-            // starts on the same x.
+            ID3D11ShaderResourceView* srv = nullptr;
             if (MarkerFilterHook::kModeIcons[i][0] != '\0') {
-                if (auto* srv = kModeTypes[i] ? TextureManager::GetCategoryIcon(kModeTypes[i])
-                                              : TextureManager::GetIconByName(MarkerFilterHook::kModeIcons[i])) {
+                srv = kModeTypes[i] ? TextureManager::GetCategoryIcon(kModeTypes[i])
+                                    : TextureManager::GetIconByName(MarkerFilterHook::kModeIcons[i]);
+            }
+
+            {
+
+            if (hovered) {
+                dl->AddRectFilled(ImVec2(rowMin.x - hoverPadX, rowMin.y),
+                                  ImVec2(rowMin.x + rowW + hoverPadX, rowMin.y + rowH),
+                                  settings->HighlightCol(), hoverRounding);
+                }
+                if (discRows) {
+                    const ImVec2 discC(std::floor(rowMin.x + iconSz * 0.5f), std::floor(rowMin.y + rowH * 0.5f));
+                    const ImU32  ringCol = MapDraw::WithAlpha(legendRing, dim);
+                    MapDraw::DrawIconDisc(dl, discC, iconSz * 0.5f, srv, iconTint, ringCol, 0, nullptr, 0.0f, kDiscIconFrac,
+                                          MapDraw::WithAlpha(legendDisc, dim), discRingW);
+                } else if (srv) {
                     const float iy = rowMin.y + (rowH - iconSz) * 0.5f;
-                    MapDraw::DrawIconFx(dl, srv,
-                                        ImVec2(rowMin.x, iy),
-                                        ImVec2(rowMin.x + iconSz, iy + iconSz),
-                                        iconTint);
+                    MapDraw::DrawIconFx(dl, srv, ImVec2(rowMin.x, iy),
+                                        ImVec2(rowMin.x + iconSz, iy + iconSz), iconTint);
+            }
+                if (easedOpen > 0.02f) {
+                    DrawLegendUnderline(rowMin.x + iconSz + gap, rowMin.x + rowW,
+                                        rowMin.y + rowH - rowPadY, easedOpen, 65);
                 }
             }
 
@@ -3177,17 +3204,6 @@ void MapMarkerRenderer::DrawFilterPanel() {
                 MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), fs,
                                           ImVec2(rowMin.x + iconSz + gap, rowMin.y + (rowH - fs) * 0.5f),
                                           MapDraw::WithAlpha(textCol, easedOpen), labels[i].c_str());
-
-                if (eyeSrv) {
-                    const float ex = rowMin.x + rowW - eyeSz;
-                    const float ey = rowMin.y + (rowH - eyeSz) * 0.5f;
-                    dl->AddImage(reinterpret_cast<ImTextureID>(eyeSrv),
-                                 ImVec2(ex, ey), ImVec2(ex + eyeSz, ey + eyeSz),
-                                 ImVec2(0, 0), ImVec2(1, 1),
-                                 MapDraw::WithAlpha(iconTint, easedOpen));
-                }
-                DrawLegendUnderline(rowMin.x + iconSz + gap, rowMin.x + rowW,
-                                    rowMin.y + rowH - rowPadY, easedOpen, 65);
             }
         }
 
@@ -3202,27 +3218,31 @@ void MapMarkerRenderer::DrawFilterPanel() {
             ImGui::PopID();
             if (setClicked || controllerAction == -3) SettingsMenu::Toggle();
 
+            auto* setSrv = TextureManager::GetIconByName("settings");
+            {
+
             if (setHovered) {
                 dl->AddRectFilled(ImVec2(setMin.x - hoverPadX, setMin.y),
                                   ImVec2(setMin.x + rowW + hoverPadX, setMin.y + rowH),
                                   settings->HighlightCol(), hoverRounding);
             }
-
-            // Full tint always: unlike a category row this has no on/off state
-            // to read, so dimming it would imply one.
-            if (auto* setSrv = TextureManager::GetIconByName("settings")) {
+                if (discRows) {
+                    const ImVec2 setC(std::floor(setMin.x + iconSz * 0.5f), std::floor(setMin.y + rowH * 0.5f));
+                    MapDraw::DrawIconDisc(dl, setC, iconSz * 0.5f, setSrv, IM_COL32_WHITE,
+                                          legendRing,
+                                          0, nullptr, 0.0f, kDiscIconFrac, legendDisc, discRingW);
+                } else if (setSrv) {
                 const float iy = setMin.y + (rowH - iconSz) * 0.5f;
-                MapDraw::DrawIconFx(dl, setSrv,
-                                    ImVec2(setMin.x, iy),
-                                    ImVec2(setMin.x + iconSz, iy + iconSz),
-                                    IM_COL32_WHITE);
+                    MapDraw::DrawIconFx(dl, setSrv, ImVec2(setMin.x, iy),
+                                        ImVec2(setMin.x + iconSz, iy + iconSz), IM_COL32_WHITE);
+                }
             }
 
             std::string setLabel = LocalizationManager::GetSingleton()->GetLabel("ListPanel.Settings");
             if (setLabel == "ListPanel.Settings") setLabel = "Settings";
 
             if (easedOpen > 0.02f) {
-                const ImU32 setCol = setHovered ? settings->BodyColHover() : settings->BodyCol();
+                const ImU32 setCol = setHovered ? settings->LegendTextColHover() : settings->LegendTextCol();
                 MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), fs,
                                           ImVec2(setMin.x + iconSz + gap,
                                                  setMin.y + (rowH - fs) * 0.5f),

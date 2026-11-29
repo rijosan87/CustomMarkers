@@ -14,6 +14,10 @@ namespace MapTheme {
     constexpr ImU32 kHeaderText      = IM_COL32(255, 220, 140, 255);  // warm gold
     constexpr ImU32 kSeparator       = IM_COL32(140, 115,  65, 180);
 
+    constexpr ImU32 kDiscFill        = IM_COL32( 20,  17,  13, 235);
+    constexpr ImU32 kDiscRing        = IM_COL32(138, 117,  71, 255);
+    constexpr ImU32 kPlateFill       = IM_COL32( 30,  25,  18, 245);
+
     // Note / body text
     constexpr ImU32 kBodyText        = IM_COL32(230, 220, 200, 255);  // warm off-white
     constexpr ImU32 kBodyTextHover   = IM_COL32(255, 245, 210, 255);

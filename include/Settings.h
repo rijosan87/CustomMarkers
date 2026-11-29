@@ -70,6 +70,21 @@ public:
 
     bool         listPanelUseCustomBg = false;
     std::int32_t listPanelBgIndex     = 6;
+    enum class LegendBg : std::int32_t { Global = 0, OwnColor, Image, None };
+    std::int32_t legendBgMode         = 0;
+    std::int32_t legendBgIndex        = 6;
+    std::int32_t legendBgR = 18, legendBgG = 16, legendBgB = 12, legendBgA = 255;
+    std::int32_t legendBorderR = 140, legendBorderG = 115, legendBorderB = 65, legendBorderA = 255;
+    bool         legendIconDiscs      = false;
+    std::int32_t legendDiscR = 20, legendDiscG = 17, legendDiscB = 13, legendDiscA = 235;
+    std::int32_t legendRingR = 138, legendRingG = 115, legendRingB = 71, legendRingA = 255;
+    std::int32_t legendIconSizePct = 100;
+    std::int32_t legendTextR = 236, legendTextG = 210, legendTextB = 160;
+    ImU32 LegendTextCol() const { return IM_COL32(legendTextR, legendTextG, legendTextB, 255); }
+    ImU32 LegendTextColHover() const {
+        auto up = [](int c) { return c + (255 - c) * 25 / 100; };
+        return IM_COL32(up(legendTextR), up(legendTextG), up(legendTextB), 255);
+    }
 
     // Map Filters window (real ImGui window). -1 = unset, ImGui picks default.
     bool         showFilterPanel = true;
