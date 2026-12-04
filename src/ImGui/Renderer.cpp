@@ -5,6 +5,7 @@
 #include "TextureManager.h"
 #include "HoverImageRenderer.h"
 #include "PathTracker.h"
+#include "NavRoute.h"
 #include "MinimapRenderer.h"
 #include "MinimapSnapshotTransition.h"
 #include "WorldBeaconRenderer.h"
@@ -13,12 +14,15 @@
 #include "CompassVisibility.h"
 #include "MapLookRemapHook.h"
 #include "MapDrawHelpers.h"   // MapDraw::DrawRequestedCursor (frame-end cursor)
+#include "MapCompat.h"
 // #include "LocalMapHudSpike.h"
 #include "SettingsMenu.h"
 #include "Settings.h"
 #include "UIScale.h"
 #include "FontManager.h"
 #include "BackgroundManager.h"
+#include "NavPerf.h"
+#include "VersionNotice.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -563,7 +567,9 @@ namespace ImGuiRenderer {
                                 FontManager::GetSingleton()->LoadFonts(io);
 
                                 TextureManager::Init(device);
+                                TextureManager::PreloadIcons();
                                 BackgroundManager::Init();
+                                BackgroundManager::PreloadChosen();
 
                                 g_OriginalWndProc = reinterpret_cast<WNDPROC>(
                                     SetWindowLongPtrA(desc.OutputWindow, GWLP_WNDPROC,
@@ -575,12 +581,24 @@ namespace ImGuiRenderer {
                 }
             }
 
+            NavPerf::BeginFrame();
+
             if (g_Initialized) {
+                NavPerf::CpuScope overlayCpu(NavPerf::Stage::Overlay);
+                NavPerf::Laps overlayLaps("overlay", "render");
                 PatchImGuiSamplerOnce();
                 ImGui_ImplDX11_NewFrame();
                 ImGui_ImplWin32_NewFrame();
 
                 PathTracker::GetSingleton()->Update();
+                overlayLaps.Mark("pathTracker");
+                NavRoute::Update();
+                overlayLaps.Mark("navRoute");
+                VersionNotice::Tick();
+                static bool s_packIconsLoaded = false;
+                if (!s_packIconsLoaded)
+                    s_packIconsLoaded = TextureManager::PreloadPackIcons();
+                overlayLaps.Mark("packIcons");
 
                 MapLookRemapHook::PinCursorIfTilting();
 
@@ -626,24 +644,35 @@ namespace ImGuiRenderer {
                 io.AddMouseButtonEvent(1, rDown);
                 io.AddMouseButtonEvent(2, mDown);
 
+                overlayLaps.Mark("input");
+
                 ImGui::NewFrame();
                 AutomationTelemetry::BeginFrame();
 
                 LogMapCursorEnvironmentTransitions();
                 LogCursorMenuState();
+                overlayLaps.Mark("newFrame");
 
                 auto* mapRenderer = MapMarkerRenderer::GetSingleton();
                 mapRenderer->BeginControllerContextFrame();
                 mapRenderer->Draw();
+                overlayLaps.Mark("worldMap");
                 LocalMapRenderer::GetSingleton()->Draw();
+                overlayLaps.Mark("localMap");
                 HoverImageRenderer::Draw();
                 mapRenderer->EndControllerContextFrame();
+                overlayLaps.Mark("hoverCard");
                 MinimapRenderer::GetSingleton()->Draw();
                 CompassVisibility::RequestUpdateIfDue();
+                overlayLaps.Mark("minimap");
                 WorldBeaconRenderer::GetSingleton()->Draw();
+                overlayLaps.Mark("beacons");
                 LootBeamRenderer::GetSingleton()->Draw();
+                overlayLaps.Mark("lootBeams");
                 LookPinRenderer::GetSingleton()->Draw();
+                overlayLaps.Mark("lookPins");
                 SettingsMenu::Draw();
+                overlayLaps.Mark("settingsMenu");
 
                 // Map/HUD cursor, last.
                 if (SettingsMenu::IsVisible()) {
@@ -651,6 +680,8 @@ namespace ImGuiRenderer {
                     if (p.x >= 0.0f && p.y >= 0.0f) {
                         MapDraw::RequestCursor(p.x, p.y);
                     }
+                } else if (!MapCompat::OwnsMapCursor()) {
+                    MapDraw::RequestCursor(-1.0f, -1.0f);
                 }
                 MapDraw::DrawRequestedCursor();
 
@@ -659,9 +690,12 @@ namespace ImGuiRenderer {
                 ImGui::EndFrame();
                 LogInputFrame();
                 AutomationTelemetry::EndFrame();
+                overlayLaps.Mark("endFrame");
                 ImGui::Render();
                 LogRenderSpace();
+                NavPerf::BeginOverlayGpu();
                 RenderToBoundTarget(ImGui::GetDrawData());
+                NavPerf::EndOverlayGpu();
                 MinimapSnapshotTransition::FinishFrame();
             }
 

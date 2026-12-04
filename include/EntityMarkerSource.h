@@ -36,6 +36,7 @@ namespace EntityMarkerSource {
         RE::NiPoint3 position;
         RE::FormID   formID;      // runtime refr id, for future hover/dedup; not drawn
         bool         discovered;  // false = player has never been near it; draw skips it
+        std::string  destName;
     };
 
     constexpr float kEntityRevealRadius = 1000.0f;

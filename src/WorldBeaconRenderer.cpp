@@ -1,3 +1,4 @@
+#include "NavRoute.h"
 #include "PCH.h"
 #include "WorldBeaconRenderer.h"
 
@@ -501,7 +502,6 @@ void WorldBeaconRenderer::Draw() {
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player) return;
 
-
     auto* parentCell = player->GetParentCell();
     if (!parentCell) return;
 
@@ -546,6 +546,8 @@ void WorldBeaconRenderer::Draw() {
             const float dx = m.position.x - playerPos.x;
             const float dy = m.position.y - playerPos.y;
             const float distUnits = std::sqrt(dx * dx + dy * dy);
+            constexpr float kArrivalMaxHeightGap = 1.5f * Settings::kUnitsPerMeter;
+            const float heightGap = std::fabs(m.position.z - playerPos.z);
 
             const bool temporary =
                 m.id != kVanillaDestId &&
@@ -569,6 +571,7 @@ void WorldBeaconRenderer::Draw() {
                 }
                 continue;
             }
+            if (heightGap > kArrivalMaxHeightGap) continue;
             if (temporary && !s_armedTemporaries.contains(m.id)) continue;
             if (localDoor && !s_doorArmed) continue;
             if (localDoor) s_doorArmed = false;
@@ -583,10 +586,11 @@ void WorldBeaconRenderer::Draw() {
 
             if (settings->beaconVerboseLog) {
                 SKSE::log::info(
-                    "Beacon ARRIVAL: id={} origin={} action={} dist={:.1f}m radius={:.1f}m",
+                    "Beacon ARRIVAL: id={} origin={} action={} dist={:.1f}m heightGap={:.1f}m radius={:.1f}m",
                     m.id, static_cast<std::uint32_t>(m.origin),
                     removed ? "REMOVE_TEMPORARY_MARKER" : "CLEAR_DESTINATION",
                     distUnits / Settings::kUnitsPerMeter,
+                    heightGap / Settings::kUnitsPerMeter,
                     settings->navBeaconFadeNearUnits / Settings::kUnitsPerMeter);
             }
 
@@ -655,7 +659,11 @@ void WorldBeaconRenderer::Draw() {
         const float dx = m.position.x - playerPos.x;
         const float dy = m.position.y - playerPos.y;
         const float distUnits = std::sqrt(dx * dx + dy * dy);
-        const int distMeters = static_cast<int>(distUnits / Settings::kUnitsPerMeter + 0.5f);
+        float labelUnits = distUnits;
+        bool labelEstimate = false;
+        if (!NavRoute::GetWalkingDistance(m.position, labelUnits, labelEstimate)) labelUnits = distUnits;
+        const int distMeters = static_cast<int>(labelUnits / Settings::kUnitsPerMeter + 0.5f);
+        const std::string distLabel = (labelEstimate ? "~" : "") + std::to_string(distMeters) + "m";
 
         // Proximity fade-out below threshold (Decision 9)
         float proximityAlpha = 1.0f;
@@ -845,16 +853,16 @@ void WorldBeaconRenderer::Draw() {
 
             const float shadowOffset = UIScale::Px(1.0f);
 
-            // Distance & label text under the diamond badge
-            const std::string distStr = std::to_string(distMeters) + "m";
+            const std::string& distStr = distLabel;
             const ImVec2 distSz = distFont->CalcTextSizeA(distSize, FLT_MAX, 0.0f, distStr.c_str());
             const float textY = iconAt.y + badgeR + UIScale::Px(5.0f);
 
             if (settings->navBeaconShowTitle && !label.empty()) {
-                const ImVec2 labelSz = labelFont->CalcTextSizeA(labelSize, FLT_MAX, 0.0f, label.c_str());
+                const std::string shownLabel = MapDraw::TruncateToWidth(labelFont, labelSize, label, UIScale::Px(320.0f));
+                const ImVec2 labelSz = labelFont->CalcTextSizeA(labelSize, FLT_MAX, 0.0f, shownLabel.c_str());
                 const float labelX = iconAt.x - labelSz.x * 0.5f;
-                dl->AddText(labelFont, labelSize, ImVec2(labelX + shadowOffset, textY + shadowOffset), IM_COL32(0, 0, 0, pinAlphaB), label.c_str());
-                dl->AddText(labelFont, labelSize, ImVec2(labelX, textY), IM_COL32(245, 235, 210, pinAlphaB), label.c_str());
+                dl->AddText(labelFont, labelSize, ImVec2(labelX + shadowOffset, textY + shadowOffset), IM_COL32(0, 0, 0, pinAlphaB), shownLabel.c_str());
+                dl->AddText(labelFont, labelSize, ImVec2(labelX, textY), IM_COL32(245, 235, 210, pinAlphaB), shownLabel.c_str());
 
                 const float distY = textY + labelSz.y + UIScale::Px(1.0f);
                 const float distX = iconAt.x - distSz.x * 0.5f;
@@ -900,7 +908,7 @@ void WorldBeaconRenderer::Draw() {
                 std::clamp(settings->bodyScale, 0.5f, 3.0f);
             const float shadowOffset = UIScale::Px(1.0f);
 
-            const std::string distStr = std::to_string(distMeters) + "m";
+            const std::string& distStr = distLabel;
             const ImVec2 distSz = distFont->CalcTextSizeA(distSize, FLT_MAX, 0.0f, distStr.c_str());
             const ImVec2 textPos(iconPos.x - distSz.x * 0.5f, iconPos.y + backingRadius + UIScale::Px(5.0f));
             dl->AddText(distFont, distSize, ImVec2(textPos.x + shadowOffset, textPos.y + shadowOffset), IM_COL32(0, 0, 0, alphaByte), distStr.c_str());

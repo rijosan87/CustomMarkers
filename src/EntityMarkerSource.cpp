@@ -134,6 +134,13 @@ namespace {
     std::unordered_set<RE::FormID>   g_discovered;
     std::unordered_set<RE::FormID>   g_discoveredLOS;
 
+    bool IsDoorOutOfFog(const RE::TESObjectREFR& a_door) {
+        using SeenCornerCount_t = std::int32_t(const RE::NiPoint3*);
+        static REL::Relocation<SeenCornerCount_t> seenCornerCount{ REL::RelocationID(18668, 19144) };
+        const RE::NiPoint3 origin = a_door.GetPosition();
+        return seenCornerCount(&origin) > 0;
+    }
+
     bool HasCoinPurseModel(RE::TESBoundObject* a_base) {
         auto* model = a_base ? a_base->As<RE::TESModel>() : nullptr;
         const char* path = model ? model->GetModel() : nullptr;
@@ -183,6 +190,25 @@ namespace {
             lower.find("canopicjar") != std::string::npos) return SubCategory::ContUrn;
         if (lower.find("coffin") != std::string::npos || lower.find("sarcophagus") != std::string::npos) return SubCategory::ContCoffin;
         return SubCategory::None;
+    }
+
+    std::string DoorDestinationName(RE::TESObjectREFR& a_door) {
+        auto* tele = a_door.extraList.GetByType<RE::ExtraTeleport>();
+        if (!tele || !tele->teleportData) return {};
+        auto dest = tele->teleportData->linkedDoor.get();
+        if (!dest) return {};
+        auto* cell = dest->GetParentCell();
+        if (cell && cell->IsInteriorCell()) {
+            const char* name = cell->GetFullName();
+            return name ? name : "";
+        }
+        if (auto* location = dest->GetCurrentLocation()) {
+            if (const char* name = location->GetFullName(); name && *name) return name;
+        }
+        if (auto* world = dest->GetWorldspace()) {
+            if (const char* name = world->GetFullName(); name && *name) return name;
+        }
+        return {};
     }
 
     RE::BSContainer::ForEachResult ClassifyAndAppend(RE::TESObjectREFR& ref,
@@ -323,7 +349,10 @@ namespace {
 
         auto& discSet = a_requireLOS ? g_discoveredLOS : g_discovered;
 
-        if (pos.GetSquaredDistance(a_playerPos) <= a_revealSq) {
+        const bool loadDoor = sub == SubCategory::DoorLoad;
+        const bool doorOutOfFog = loadDoor && IsDoorOutOfFog(ref);
+
+        if (!loadDoor && pos.GetSquaredDistance(a_playerPos) <= a_revealSq) {
             // LOS gate: only cast when the entity is in range and not already
             // discovered, so an explored room costs nothing.
             const bool already = discSet.count(ref.GetFormID()) != 0;
@@ -352,11 +381,12 @@ namespace {
             }
         }
 
-        const bool discovered = discSet.count(ref.GetFormID()) != 0;
+        const bool discovered = loadDoor ? doorOutOfFog : discSet.count(ref.GetFormID()) != 0;
 
         const float dSq = pos.GetSquaredDistance(a_playerPos);
+        std::string destName = sub == SubCategory::DoorLoad ? DoorDestinationName(ref) : std::string();
         if (out.size() < kMaxEntities) {
-            out.push_back({ *cat, sub, pos, ref.GetFormID(), discovered });
+            out.push_back({ *cat, sub, pos, ref.GetFormID(), discovered, std::move(destName) });
             return RE::BSContainer::ForEachResult::kContinue;
         }
 
@@ -370,7 +400,7 @@ namespace {
             }
         }
         if (dSq < farthestSq) {
-            out[farthest] = { *cat, sub, pos, ref.GetFormID(), discovered };
+            out[farthest] = { *cat, sub, pos, ref.GetFormID(), discovered, std::move(destName) };
         }
         return RE::BSContainer::ForEachResult::kContinue;
     }
@@ -421,6 +451,7 @@ namespace {
         // Rays run after classification, so publish discoveries made this tick
         // into the already-built marker list before returning it to the caller.
         for (auto& marker : a_out) {
+            if (marker.subCategory == SubCategory::DoorLoad) continue;
             if (g_discoveredLOS.contains(marker.formID)) marker.discovered = true;
         }
     }

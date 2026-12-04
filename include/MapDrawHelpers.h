@@ -1,6 +1,7 @@
 // include/MapDrawHelpers.h
 #pragma once
 #include "LocalizationManager.h"
+#include "NavPerf.h"
 #include <imgui.h>
 #include <imgui_internal.h>  // ShadeVertsLinearColorGradientKeepAlpha (icon duotone)
 #include <RE/Skyrim.h>       // NiCamera/NiPoint3 for ProjectWorldPoint (beam helpers)
@@ -11,8 +12,10 @@
 #include <cfloat>
 #include <cstdio>
 #include <d3d11.h>
+#include <type_traits>
 #include <vector>
 #include "TextureManager.h"
+#include "UIScale.h"
 #include "MapTheme.h"
 #include "Settings.h"
 #include "PathTracker.h"
@@ -26,6 +29,30 @@ namespace MapDraw {
     constexpr int   kGapEvery         = 34;
     constexpr int   kGapSkip           = 2;
     constexpr float kRevisitGlowSec   = 2.0f;
+
+    inline std::string TruncateToWidth(ImFont* a_font, float a_size, const std::string& a_text, float a_availW) {
+        if (a_text.empty() || !a_font || a_size <= 0.0f) return a_text;
+        const auto widthOf = [&](const char* a_begin, const char* a_end) {
+            return a_font->CalcTextSizeA(a_size, FLT_MAX, 0.0f, a_begin, a_end).x;
+        };
+        const char* first = a_text.c_str();
+        if (widthOf(first, first + a_text.size()) <= a_availW) return a_text;
+
+        static constexpr char kEllipsis[] = "...";
+        const float bodyW = a_availW - widthOf(kEllipsis, kEllipsis + 3);
+        if (bodyW <= 0.0f) return kEllipsis;
+
+        std::size_t lo = 0, hi = a_text.size();
+        while (lo < hi) {
+            const std::size_t mid = (lo + hi + 1) / 2;
+            if (widthOf(first, first + mid) <= bodyW) lo = mid; else hi = mid - 1;
+        }
+        std::size_t cut = lo;
+        while (cut > 0 && (static_cast<unsigned char>(a_text[cut]) & 0xC0) == 0x80) --cut;
+        if (const std::size_t sp = a_text.rfind(' ', cut); sp != std::string::npos && sp >= cut / 2) cut = sp;
+        if (cut == 0) return kEllipsis;
+        return a_text.substr(0, cut) + kEllipsis;
+    }
 
     inline ImU32 WithAlpha(ImU32 col, float mul) {
         const int a = static_cast<int>(((col >> IM_COL32_A_SHIFT) & 0xFF) * mul);
@@ -375,6 +402,43 @@ namespace MapDraw {
                                 (std::max)(1.0f, r * 0.28f), IM_COL32(255, 255, 255, A(110)));
         }
         dl->AddCircle(c, r, IM_COL32(0, 0, 0, A(140)), 0, 1.0f);
+    }
+
+    struct SnappedRect { ImVec2 min, max; };
+    inline SnappedRect SnapIconRect(float cx, float cy, float side) {
+        const float s = (std::max)(2.0f, std::round(side * 0.5f) * 2.0f);
+        const float x0 = std::round(cx - s * 0.5f);
+        const float y0 = std::round(cy - s * 0.5f);
+        return { ImVec2(x0, y0), ImVec2(x0 + s, y0 + s) };
+    }
+
+    inline void DrawEntityIconBadge(ImDrawList* dl, ID3D11ShaderResourceView* icon,
+                                    const ImVec2& center, float side, float alpha, bool withBadge, ImU32 a_tint = 0) {
+        const auto* settings = Settings::GetSingleton();
+        const float padding = withBadge
+            ? (std::min)(side * 0.25f, UIScale::Px(settings->navEntityIconPadding)) : 0.0f;
+        const float rounding = (std::min)(UIScale::Px(4.0f), side * 0.22f);
+        const auto outer = SnapIconRect(center.x, center.y, side);
+        const ImVec2 min = outer.min;
+        const ImVec2 max = outer.max;
+        const auto inner = SnapIconRect(center.x, center.y, side - padding * 2.0f);
+        if (withBadge) {
+            dl->AddRectFilled(min, max, FadeAlpha(IM_COL32(
+                settings->navEntityIconBgR, settings->navEntityIconBgG,
+                settings->navEntityIconBgB, settings->navEntityIconBgA), alpha), rounding);
+        }
+        icon = TextureManager::GetIconAtPixelSize(icon, static_cast<int>(inner.max.x - inner.min.x));
+        const ImU32 tint = a_tint ? a_tint : IM_COL32(settings->navEntityIconTintR, settings->navEntityIconTintG,
+                                                      settings->navEntityIconTintB, settings->navEntityIconTintA);
+        DrawIconFx(dl, icon, inner.min, inner.max, FadeAlpha(tint, alpha),
+                   settings->navEntityIconShadow,
+                   settings->navEntityIcon3D);
+        if (withBadge) {
+            dl->AddRect(min, max, FadeAlpha(IM_COL32(
+                settings->navEntityIconBorderR, settings->navEntityIconBorderG,
+                settings->navEntityIconBorderB, settings->navEntityIconBorderA), alpha),
+                        rounding, 0, UIScale::Px(1.0f));
+        }
     }
 
     inline void DrawPanelCard(ImDrawList* dl, const ImVec2& bMin, const ImVec2& bMax,
@@ -1414,6 +1478,17 @@ namespace MapDraw {
         dl->AddPolyline(pts, 3, a_col, ImDrawFlags_None, (std::max)(1.5f, a_size * 0.12f));
     }
 
+    inline void DrawKeyPlate(ImDrawList* dl, ImFont* a_font, float a_fontSize, ImVec2 a_center, float a_radius,
+                             float a_pad, const char* a_text, ImU32 a_border, ImU32 a_textCol) {
+        if (!dl || !a_font || !a_text || !*a_text) return;
+        const ImVec2 size = a_font->CalcTextSizeA(a_fontSize, FLT_MAX, 0.0f, a_text);
+        const ImVec2 kMax(a_center.x + a_radius + a_pad * 2.0f, a_center.y + a_radius + a_pad);
+        const ImVec2 kMin(kMax.x - size.x - a_pad * 2.0f, kMax.y - size.y - a_pad);
+        dl->AddRectFilled(kMin, kMax, IM_COL32(16, 14, 11, 235), a_pad);
+        dl->AddRect(kMin, kMax, a_border, a_pad);
+        dl->AddText(a_font, a_fontSize, ImVec2(kMin.x + a_pad, kMin.y + a_pad * 0.5f), a_textCol, a_text);
+    }
+
     inline ImVec2 g_cursorReq{ -1.0f, -1.0f };
 
     inline void RequestCursor(float mx, float my) { g_cursorReq = ImVec2(mx, my); }
@@ -1535,4 +1610,167 @@ namespace MapDraw {
         return std::fabs(a_sz) > 1e-6f;
     }
 
+    template <class T>
+    std::vector<T> SmoothRoutePoints(const std::vector<T>& a_points) {
+        std::vector<T> out = a_points;
+        for (int pass = 0; pass < 2 && out.size() >= 3; ++pass) {
+            std::vector<T> next;
+            next.reserve(out.size() * 2);
+            next.push_back(out.front());
+            for (std::size_t i = 0; i + 1 < out.size(); ++i) {
+                const T a = out[i], b = out[i + 1];
+                if constexpr (std::is_same_v<T, ImVec2>) {
+                    next.emplace_back(a.x * 0.75f + b.x * 0.25f, a.y * 0.75f + b.y * 0.25f);
+                    next.emplace_back(a.x * 0.25f + b.x * 0.75f, a.y * 0.25f + b.y * 0.75f);
+                } else {
+                    next.push_back(a * 0.75f + b * 0.25f);
+                    next.push_back(a * 0.25f + b * 0.75f);
+
 } // namespace MapDraw
+            }
+            next.push_back(out.back());
+            out = std::move(next);
+        }
+        return out;
+    }
+
+    inline ImU32 RouteColorAlpha(ImU32 a_color, float a_alpha) {
+        const float a = static_cast<float>((a_color >> IM_COL32_A_SHIFT) & 0xFF) * std::clamp(a_alpha, 0.0f, 1.0f);
+        return (a_color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(a + 0.5f) << IM_COL32_A_SHIFT);
+    }
+
+    struct RouteTrailStyle {
+        ImU32 line = IM_COL32(255, 196, 72, 235);
+        ImU32 glow = IM_COL32(255, 196, 72, 235);
+        ImU32 chevron = IM_COL32(255, 255, 142, 235);
+    };
+
+    inline constexpr float kOwnEndArc = -1.0f;
+    inline void DrawRouteTrail(ImDrawList* dl, const std::vector<ImVec2>& a_solid, const std::vector<float>& a_solidArc,
+                               const std::vector<ImVec2>& a_rough, const std::vector<float>& a_roughArc,
+                               const RouteTrailStyle& a_style, float a_width, float a_scale, float a_timeSec,
+                               float a_destArc = kOwnEndArc, const char* a_perfView = "route") {
+        NavPerf::Laps perfLaps(a_perfView, "chevrons");
+        struct Piece {
+            ImVec2 a, b;
+            float  start, length;
+            float  arcA, arcB;
+            bool   rough;
+        };
+        std::vector<Piece> pieces;
+        float total = 0.0f;
+        const auto addPieces = [&](const std::vector<ImVec2>& a_points, const std::vector<float>& a_arcs, bool a_rough) {
+            if (a_points.size() < 2 || a_arcs.size() != a_points.size()) return;
+            const auto smooth = SmoothRoutePoints(a_points);
+            const auto arcs = SmoothRoutePoints(a_arcs);
+            for (std::size_t i = 0; i + 1 < smooth.size(); ++i) {
+                const float dx = smooth[i + 1].x - smooth[i].x, dy = smooth[i + 1].y - smooth[i].y;
+                const float len = std::sqrt(dx * dx + dy * dy);
+                if (len < 0.5f) continue;
+                pieces.push_back({ smooth[i], smooth[i + 1], total, len, arcs[i], arcs[i + 1], a_rough });
+                total += len;
+            }
+        };
+        addPieces(a_solid, a_solidArc, false);
+        addPieces(a_rough, a_roughArc, true);
+        if (pieces.empty()) return;
+        const float worldTotal = pieces.back().arcB - pieces.front().arcA;
+        const float destArc = a_destArc >= 0.0f ? a_destArc : pieces.back().arcB;
+        float pxPerUnit = 1.0f;
+        if (worldTotal > 1.0f) pxPerUnit = std::exp2(std::round(std::log2(total / worldTotal)));
+
+        const float fadeIn = std::min(28.0f * a_scale, total * 0.25f);
+        const float fadeOut = std::min(34.0f * a_scale, total * 0.3f);
+        const auto alphaAt = [&](float s) {
+            float a = 1.0f;
+            if (fadeIn > 0.0f && s < fadeIn) a = std::min(a, s / fadeIn);
+            if (fadeOut > 0.0f && s > total - fadeOut) a = std::min(a, (total - s) / fadeOut);
+            return std::clamp(a, 0.0f, 1.0f);
+        };
+        const ImU32 shadow = IM_COL32(20, 14, 8, (a_style.line >> IM_COL32_A_SHIFT) & 0xFF);
+
+        struct Step {
+            ImVec2 a, b;
+            float  s;
+            bool   rough, joined;
+        };
+        std::vector<Step> steps;
+        const float stepLen = std::max(3.0f, 4.0f * a_scale);
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            const ImVec2 dir((p.b.x - p.a.x) / p.length, (p.b.y - p.a.y) / p.length);
+            const int n = std::clamp(static_cast<int>(std::ceil(p.length / stepLen)), 1, 64);
+            const bool joinsPrevPiece = i > 0;
+            for (int k = 0; k < n; ++k) {
+                const float t0 = p.length * k / n, t1 = p.length * (k + 1) / n;
+                steps.push_back({ ImVec2(p.a.x + dir.x * t0, p.a.y + dir.y * t0), ImVec2(p.a.x + dir.x * t1, p.a.y + dir.y * t1),
+                                  p.start + (t0 + t1) * 0.5f, p.rough, k > 0 || joinsPrevPiece });
+            }
+        }
+
+        perfLaps.Mark("slice");
+        std::vector<ImVec2> run;
+        const auto drawSteps = [&](ImU32 a_layerColor, float a_layerWidth, float a_layerAlpha) {
+            float runAlpha = -1.0f;
+            const auto flush = [&]() {
+                if (run.size() >= 2 && runAlpha > 0.0f)
+                    dl->AddPolyline(run.data(), static_cast<int>(run.size()), RouteColorAlpha(a_layerColor, runAlpha), ImDrawFlags_None, a_layerWidth);
+                run.clear();
+            };
+            for (const auto& st : steps) {
+                float a = alphaAt(st.s) * a_layerAlpha * (st.rough ? 0.8f : 1.0f);
+                a = std::round(a * 12.0f) / 12.0f;
+                if (!st.joined || a != runAlpha) {
+                    const ImVec2 from = (st.joined && !run.empty()) ? run.back() : st.a;
+                    flush();
+                    runAlpha = a;
+                    run.push_back(from);
+                }
+                run.push_back(st.b);
+            }
+            flush();
+        };
+
+        drawSteps(shadow, a_width + 2.0f * a_scale, 0.30f);
+        drawSteps(a_style.glow, a_width * 3.2f, 0.16f);
+        drawSteps(a_style.glow, a_width * 2.0f, 0.22f);
+        drawSteps(a_style.line, a_width, 1.0f);
+        perfLaps.Mark("line");
+
+        const float spacing = 70.0f * a_scale;
+        const float drift = std::fmod(a_timeSec * 14.0f * a_scale, spacing);
+        const float arm = std::max(4.0f * a_scale, a_width * 1.6f);
+        struct ChevronSpot {
+            std::size_t piece;
+            float t;
+        };
+        std::vector<ChevronSpot> spots;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& p = pieces[i];
+            const float rate = std::max((p.arcB - p.arcA) * pxPerUnit / p.length, 0.05f);
+            const float groundA = (p.arcA - destArc) * pxPerUnit - drift;
+            float phase = std::fmod(groundA, spacing);
+            if (phase < 0.0f) phase += spacing;
+            int guard = 0;
+            for (float t = (phase > 0.0f ? spacing - phase : 0.0f) / rate; t < p.length && guard < 256; t += spacing / rate, ++guard) {
+                spots.push_back({ i, t });
+            }
+        }
+        for (const auto& spot : spots) {
+            const auto& p = pieces[spot.piece];
+            const float t = spot.t;
+            const float s = p.start + t;
+            const ImVec2 dir((p.b.x - p.a.x) / p.length, (p.b.y - p.a.y) / p.length);
+            const ImVec2 side(-dir.y, dir.x);
+            const ImVec2 tip(p.a.x + dir.x * t + dir.x * arm * 0.5f, p.a.y + dir.y * t + dir.y * arm * 0.5f);
+            const ImVec2 left(tip.x - dir.x * arm + side.x * arm * 0.8f, tip.y - dir.y * arm + side.y * arm * 0.8f);
+            const ImVec2 right(tip.x - dir.x * arm - side.x * arm * 0.8f, tip.y - dir.y * arm - side.y * arm * 0.8f);
+            const float a = alphaAt(s) * (p.rough ? 0.7f : 1.0f);
+            const ImVec2 wing[3] = { left, tip, right };
+            const float stroke = std::max(1.5f * a_scale, a_width * 0.7f);
+            dl->AddPolyline(wing, 3, RouteColorAlpha(shadow, a * 0.45f), ImDrawFlags_None, stroke + 1.5f * a_scale);
+            dl->AddPolyline(wing, 3, RouteColorAlpha(a_style.chevron, a), ImDrawFlags_None, stroke);
+        }
+    }
+
+}

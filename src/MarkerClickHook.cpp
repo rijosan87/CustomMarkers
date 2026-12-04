@@ -1,6 +1,7 @@
 // Hooks mouse clicks on world map markers.
 
 #include "MarkerClickHook.h"
+#include "MapCompat.h"
 #include "MapMarkerRenderer.h"
 
 #include <RE/Skyrim.h>
@@ -19,7 +20,7 @@ namespace {
     std::unique_ptr<PLH::x64Detour>            g_mcDetour;
 
     void HookedMarkerClick(void* a_args) {
-        if (MapMarkerRenderer::GetSingleton()->TryHandlePanelClick()) {
+        if (!MapCompat::MapFeaturesOff() && MapMarkerRenderer::GetSingleton()->TryHandlePanelClick()) {
             logger::debug("[MarkerClickHook] swallowed vanilla marker click (cursor inside panel)");
             return;
         }

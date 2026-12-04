@@ -4,6 +4,8 @@
 
 #include <chrono>
 #include <cstddef>
+#include <mutex>
+#include <unordered_map>
 #include <Windows.h>
 
 namespace PNGIIBridge {
@@ -15,6 +17,18 @@ namespace PNGIIBridge {
         const PNGII::API::InterfaceV2* g_api = nullptr;
         const PNGII::API::InterfaceV4* g_colorApi = nullptr;
         bool g_canRead = false;
+        const PNGII::API::InterfaceV5* g_doorApi = nullptr;
+
+        struct DoorEntry {
+            DoorIcon icon;
+            bool resolved = false;
+        };
+        std::mutex g_doorMutex;
+        std::unordered_map<std::uint32_t, DoorEntry> g_doorIcons;
+        std::uint32_t g_doorScope = 0;
+        std::uint32_t g_doorColorGen = 0;
+        std::uint32_t g_doorEpoch = 0;
+        bool g_doorTaskPending = false;
         std::string g_paths[2][kTypeSlots];
         std::atomic_bool g_ready = false;
         std::atomic_bool g_fillPending = false;
@@ -61,6 +75,57 @@ namespace PNGIIBridge {
             logger::info("PNGII map icons: {} world, {} local, door {}, {} us", counts[0], counts[1],
                 g_paths[1][kDoorType].empty() ? "no" : "yes", us);
         }
+
+        PNGII::API::MapMarkerQuery DoorQuery(std::uint32_t a_doorFormID) {
+            PNGII::API::MapMarkerQuery q{};
+            q.structSize = sizeof(q);
+            q.formID = a_doorFormID;
+            q.markerType = kDoorType;
+            q.isLocal = 1;
+            q.isDoor = 1;
+            return q;
+        }
+
+        bool ResolveDoor(std::uint32_t a_doorFormID, DoorIcon& a_out) {
+            const auto q = DoorQuery(a_doorFormID);
+            char buf[260] = {};
+            std::uint32_t need = 0;
+            const auto r = g_doorApi->resolveMapMarkerIcon(&q, buf, sizeof(buf), &need);
+            if (r == PNGII::API::Result::kNotReady) return false;
+            if (r == PNGII::API::Result::kSuccess && buf[0]) ToDataPath(buf, a_out.path);
+            std::uint32_t rgb = 0;
+            if (g_doorApi->resolveMapMarkerColor(&q, &rgb) == PNGII::API::Result::kSuccess) a_out.rgb = rgb | kHasColor;
+            return true;
+        }
+
+        void ResolveDoorTask() {
+            std::vector<std::uint32_t> batch;
+            std::uint32_t epoch = 0;
+            {
+                std::lock_guard lock(g_doorMutex);
+                g_doorTaskPending = false;
+                epoch = g_doorEpoch;
+                for (const auto& [id, entry] : g_doorIcons) {
+                    if (!entry.resolved) batch.push_back(id);
+                }
+            }
+            std::vector<std::pair<std::uint32_t, DoorIcon>> results;
+            std::vector<std::uint32_t> notReady;
+            for (const auto id : batch) {
+                DoorIcon icon;
+                if (ResolveDoor(id, icon)) results.emplace_back(id, std::move(icon));
+                else notReady.push_back(id);
+            }
+            std::lock_guard lock(g_doorMutex);
+            if (epoch != g_doorEpoch) return;
+            for (auto& [id, icon] : results) g_doorIcons[id] = DoorEntry{ std::move(icon), true };
+            for (const auto id : notReady) g_doorIcons.erase(id);
+        }
+
+        void ClearDoorsLocked() {
+            g_doorIcons.clear();
+            ++g_doorEpoch;
+        }
     }
 
     void Init() {
@@ -85,14 +150,24 @@ namespace PNGIIBridge {
                                     sizeof(PNGII::API::ReadIconFileFunction);
             g_canRead = api->structSize >= readNeeded && api->readIconFile;
         }
-        logger::info("PNGII map icons: {}, BSA reads {}, colors {}", g_api ? "API found" : "not available, using CMM art",
-            g_canRead ? "yes" : "no", g_colorApi ? "yes" : "no");
+        const auto* v5 = request && g_colorApi ? static_cast<const PNGII::API::InterfaceV5*>(request(PNGII::API::kVersion5)) : nullptr;
+        if (v5 && v5->version == PNGII::API::kVersion5 && v5->structSize >= v4Needed && v5->resolveMapMarkerIcon &&
+            v5->resolveMapMarkerColor) {
+            g_doorApi = v5;
+        }
+        logger::info("PNGII map icons: {}, BSA reads {}, colors {}, door destinations {}",
+            g_api ? "API found" : "not available, using CMM art", g_canRead ? "yes" : "no", g_colorApi ? "yes" : "no",
+            g_doorApi ? "yes" : "no");
     }
 
     void RequestFill() {
         auto* tasks = SKSE::GetTaskInterface();
         if (!g_api || !tasks || g_ready.load(std::memory_order_acquire) || g_fillPending.exchange(true)) return;
         tasks->AddUITask([]() { FillTask(); });
+    }
+
+    bool IsReady() {
+        return g_ready.load(std::memory_order_acquire);
     }
 
     const std::string* MapIconPath(std::uint32_t a_iconType, bool a_local) {
@@ -166,5 +241,37 @@ namespace PNGIIBridge {
         if (r == PNGII::API::Result::kNotReady) return false;
         if (r == PNGII::API::Result::kSuccess) a_rgb = rgb | kHasColor;
         return true;
+    }
+
+    bool HasDoorDestinations() {
+        return g_doorApi != nullptr;
+}
+
+    bool DoorDestinationIcon(std::uint32_t a_doorFormID, std::uint32_t a_scope, DoorIcon& a_out) {
+        if (!g_doorApi) return false;
+        auto* tasks = SKSE::GetTaskInterface();
+        const auto gen = ColorGeneration();
+        std::lock_guard lock(g_doorMutex);
+        if (a_scope != g_doorScope || gen != g_doorColorGen) {
+            ClearDoorsLocked();
+            g_doorScope = a_scope;
+            g_doorColorGen = gen;
+        }
+        if (const auto it = g_doorIcons.find(a_doorFormID); it != g_doorIcons.end()) {
+            if (!it->second.resolved || it->second.icon.path.empty()) return false;
+            a_out = it->second.icon;
+            return true;
+        }
+        g_doorIcons.emplace(a_doorFormID, DoorEntry{});
+        if (tasks && !g_doorTaskPending) {
+            g_doorTaskPending = true;
+            tasks->AddUITask([]() { ResolveDoorTask(); });
+        }
+        return false;
+    }
+
+    void ClearDoorCache() {
+        std::lock_guard lock(g_doorMutex);
+        ClearDoorsLocked();
     }
 }

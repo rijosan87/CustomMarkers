@@ -14,6 +14,10 @@ public:
     }
     void Install();
     void Draw();
+
+    static void OnMapOpened();
+    static void OnMapClosed();
+    static void RequestRescan();
     std::uint32_t GetRemoveButtonTarget() const { return _removeButtonTarget.load(); }
     std::uint32_t GetDestButtonTarget()   const { return _destButtonTarget.load(); }
     std::uint32_t GetEditButtonTarget()   const { return _editButtonTarget.load(); }

@@ -1,5 +1,6 @@
 #include "AutomationTelemetry.h"
 #include "MapMarkerRenderer.h"
+#include "NavPerf.h"
 #include "MarkerManager.h"
 #include "MapDrawHelpers.h"
 #include "TextureManager.h"
@@ -20,6 +21,8 @@
 #include "MenuUtils.h"
 #include "UISound.h"
 #include "UIScale.h"
+#include "NavRoute.h"
+#include "RimMarkerSource.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -459,6 +462,23 @@ void MapMarkerRenderer::ToggleListPanel() {
     logger::debug("List panel visibility preference saved: visible={}", visible);
 }
 
+void MapMarkerRenderer::TogglePanels() {
+    auto* settings = Settings::GetSingleton();
+    if (_localMapShown.load()) {
+        settings->localLegendCollapsed = !settings->localLegendCollapsed;
+        settings->SaveLocalMapLegend();
+        return;
+    }
+    const bool listOpen   = settings->listPanelEnabled && _showListPanel.load();
+    const bool legendOpen = settings->showFilterPanel && !settings->filterCollapsed;
+    const bool collapse   = listOpen || legendOpen;
+    _showListPanel.store(!collapse);
+    settings->listPanelVisible = !collapse;
+    settings->filterCollapsed  = collapse;
+    settings->SavePositions();
+    logger::debug("Panel key: collapse={}", collapse);
+}
+
 void MapMarkerRenderer::Draw() {
     auto ui = RE::UI::GetSingleton();
 
@@ -569,8 +589,11 @@ void MapMarkerRenderer::Draw() {
     {
         const auto base = reinterpret_cast<std::uintptr_t>(mapMenu.get());
         isLocalMap = *reinterpret_cast<const bool*>(base + 0x3045c);
+        _localMapShown.store(isLocalMap);
         AutomationTelemetry::MapMode(isLocalMap);
     }
+
+    NavPerf::Laps perfLaps("worldMap", "menus");
 
     ImDrawList* dl       = ImGui::GetBackgroundDrawList();
     ImVec2      dispSize = ImGui::GetIO().DisplaySize;
@@ -618,6 +641,8 @@ void MapMarkerRenderer::Draw() {
         }
         return;
     }
+
+    perfLaps.Mark("setup");
 
     if (isLocalMap) {
         _activeMarkerId = 0;
@@ -685,6 +710,8 @@ void MapMarkerRenderer::Draw() {
     // Apply any pan requested by a panel click on the previous frame, before
     // the engine's own tick bakes the camera transform later this frame.
     ApplyPendingPan(mapMenu.get());
+
+    perfLaps.Mark("camera");
 
     // Project every marker that is in front of the camera.
     struct Projected {
@@ -755,6 +782,8 @@ void MapMarkerRenderer::Draw() {
                             m.isDestination });
     }
 
+    perfLaps.Mark("project");
+
     ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
     if (!titleFont) titleFont = ImGui::GetFont();
     const float fontRatio      = titleFont->FontSize / ImGui::GetFontSize();
@@ -798,6 +827,104 @@ void MapMarkerRenderer::Draw() {
     }
     _pinHovered.store(_activeMarkerId != 0);
     _hoveredMarkerId.store(_activeMarkerId);
+
+    perfLaps.Mark("hover");
+    if (const auto* routeSettings = Settings::GetSingleton();
+        routeSettings->navRouteEnabled && routeSettings->navRouteShowWorldMap && currentMapWorld) {
+        const auto route = NavRoute::GetRoute();
+        auto* routeWorld = RE::TESForm::LookupByID<RE::TESWorldSpace>(route.spaceID);
+        bool onThisMap = false;
+        for (auto* w = routeWorld; w; w = w->parentWorld) {
+            if (w == currentMapWorld) {
+                onThisMap = true;
+                break;
+            }
+        }
+        const float routeTime = std::chrono::duration<float>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        MapDraw::RouteTrailStyle routeStyle;
+        routeStyle.line = IM_COL32(routeSettings->navRouteColorR, routeSettings->navRouteColorG, routeSettings->navRouteColorB,
+                                   routeSettings->navRouteColorA);
+        routeStyle.glow = IM_COL32(routeSettings->navRouteGlowR, routeSettings->navRouteGlowG, routeSettings->navRouteGlowB,
+                                   routeSettings->navRouteGlowA);
+        routeStyle.chevron = IM_COL32(routeSettings->navRouteChevronR, routeSettings->navRouteChevronG,
+                                      routeSettings->navRouteChevronB, routeSettings->navRouteChevronA);
+        auto* outsideWorld = route.outside.size() >= 2 ? RE::TESForm::LookupByID<RE::TESWorldSpace>(route.outsideWorld) : nullptr;
+        bool outsideOnMap = false;
+        for (auto* w = outsideWorld; w; w = w->parentWorld) {
+            if (w == currentMapWorld) {
+                outsideOnMap = true;
+                break;
+            }
+        }
+        if (outsideOnMap && !(onThisMap && route.points.size() >= 2)) {
+            const auto outsideOffset = RimMarkerSource::RootOffset(outsideWorld);
+            const auto mapOffset = RimMarkerSource::RootOffset(currentMapWorld);
+            std::vector<ImVec2> pts;
+            std::vector<float> arcs;
+            float arc = 0.0f;
+            for (std::size_t i = 0; i < route.outside.size(); ++i) {
+                auto p = route.outside[i];
+                if (i > 0) arc += std::hypot(p.x - route.outside[i - 1].x, p.y - route.outside[i - 1].y);
+                p.x += outsideOffset.x - mapOffset.x;
+                p.y += outsideOffset.y - mapOffset.y;
+                float sx, sy, sz;
+                if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, MapDraw::MapProjectionPoint(p, useFlatMapPlane),
+                                                      sx, sy, sz, 1e-5f) ||
+                    !MapDraw::ProjectionDepthValid(sz)) {
+                    continue;
+                }
+                pts.emplace_back(sx * dispSize.x, (1.0f - sy) * dispSize.y);
+                arcs.push_back(arc);
+            }
+            MapDraw::DrawRouteTrail(dl, {}, {}, pts, arcs, routeStyle, UIScale::Px(routeSettings->navRouteThickness),
+                                    UIScale::Master(), routeTime, MapDraw::kOwnEndArc, "worldMapRoute");
+        }
+        if (onThisMap && route.points.size() >= 2) {
+            const auto routeOffset = RimMarkerSource::RootOffset(routeWorld);
+            const auto mapOffset = RimMarkerSource::RootOffset(currentMapWorld);
+            const auto toScreen = [&](RE::NiPoint3 a_point, ImVec2& a_out) {
+                a_point.x += routeOffset.x - mapOffset.x;
+                a_point.y += routeOffset.y - mapOffset.y;
+                const RE::NiPoint3 mapPos = MapDraw::MapProjectionPoint(a_point, useFlatMapPlane);
+                float sx, sy, sz;
+                if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, mapPos, sx, sy, sz, 1e-5f) ||
+                    !MapDraw::ProjectionDepthValid(sz)) {
+                    return false;
+                }
+                a_out = ImVec2(sx * dispSize.x, (1.0f - sy) * dispSize.y);
+                return true;
+            };
+            const auto project = [&](const std::vector<RE::NiPoint3>& a_points, float a_startArc,
+                                     std::vector<ImVec2>& a_screen, std::vector<float>& a_arcs) {
+                float arc = a_startArc;
+                for (std::size_t i = 0; i < a_points.size(); ++i) {
+                    if (i > 0) arc += std::hypot(a_points[i].x - a_points[i - 1].x, a_points[i].y - a_points[i - 1].y);
+                    ImVec2 screen;
+                    if (!toScreen(a_points[i], screen)) continue;
+                    a_screen.push_back(screen);
+                    a_arcs.push_back(arc);
+                }
+                return arc;
+            };
+            const auto rest = NavRoute::RestPoints(route, currentMapWorld);
+            const float timeNow = std::chrono::duration<float>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::vector<ImVec2> solidPts, restPts;
+            std::vector<float> solidArcs, restArcs;
+            const float solidEnd = project(route.points, 0.0f, solidPts, solidArcs);
+            project(rest, solidEnd, restPts, restArcs);
+            std::vector<ImVec2> leadPts;
+            std::vector<float> leadArcs;
+            project(route.lead, 0.0f, leadPts, leadArcs);
+            MapDraw::DrawRouteTrail(dl, solidPts, solidArcs, restPts, restArcs, routeStyle,
+                                    UIScale::Px(routeSettings->navRouteThickness), UIScale::Master(), timeNow, MapDraw::kOwnEndArc, "worldMapRoute");
+            if (leadPts.size() >= 2) {
+                MapDraw::DrawRouteTrail(dl, {}, {}, leadPts, leadArcs, routeStyle,
+                                        UIScale::Px(routeSettings->navRouteThickness), UIScale::Master(), timeNow, MapDraw::kOwnEndArc, "worldMapRoute");
+            }
+        }
+    }
+
+    perfLaps.Mark("route");
 
     // Destination halo: drawn under the pin so it reads as a glow. Continuous
     // pulsing sine animation, sampled off steady_clock for monotonic time.
@@ -978,6 +1105,8 @@ void MapMarkerRenderer::Draw() {
         _badgesSeeded = true;
     }
 
+    perfLaps.Mark("badges");
+
     {
         const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
         for (const auto& v : visible) {
@@ -998,6 +1127,8 @@ void MapMarkerRenderer::Draw() {
                          effectivePinScale,
                          Settings::GetSingleton()->PinTintCol(), 1.0f, UIScale::Master());
     }
+
+    perfLaps.Mark("pins");
 
     if (_pulseMarkerId != 0 || _pulseFavId != 0 || _pulseNoteId != 0 || _pulseQuestId != 0) {
         constexpr float kPulseSeconds = 1.8f;
@@ -1096,6 +1227,8 @@ void MapMarkerRenderer::Draw() {
         }
     }
 
+    perfLaps.Mark("pulse");
+
     if (active) {
         // Scales + titleFont resolved above, shared with the keep-rect check.
         auto* hoverSet = Settings::GetSingleton();
@@ -1121,7 +1254,19 @@ void MapMarkerRenderer::Draw() {
     _removeButtonTarget.store(0);
     _destButtonTarget.store(0);
     _editButtonTarget.store(0);
+
+    perfLaps.Mark("panel");
+    if (Settings::GetSingleton()->listPanelEnabled) {
         DrawListPanel();
+    } else {
+        std::lock_guard<std::mutex> lk(_panelMutex);
+        _panelVisible = false;
+        _rowIds.clear();
+        _rowDeleteRects.clear();
+        _destRowValid = false;
+    }
+
+    perfLaps.Mark("listPanel");
 
     // Focus-mode filter rows (world map only).
     if (!isLocalMap && Settings::GetSingleton()->showFilterPanel) {
@@ -1131,6 +1276,8 @@ void MapMarkerRenderer::Draw() {
         _filterVisible = false;
         _pendingControllerFilter.store(-1);
     }
+
+    perfLaps.Mark("filters");
 
     DrawTerrainMenu(isLocalMap);
 
@@ -1604,15 +1751,8 @@ void MapMarkerRenderer::DrawListPanel() {
         if (settings->listPanelKey > 0) {
             const std::string bind = InputHandler::FormatHotkeyWithModifier(
                 settings->listPanelKey, settings->listPanelModifier);
-            const float  keyFS   = std::floor(bodyFS * 0.7f);
-            const ImVec2 keySize = defaultFont->CalcTextSizeA(keyFS, FLT_MAX, 0.0f, bind.c_str());
-            const float  kPad    = UIScale::Px(2.0f);
-            const ImVec2 kMax(roseC.x + roseR + kPad * 2.0f, roseC.y + roseR + kPad);
-            const ImVec2 kMin(kMax.x - keySize.x - kPad * 2.0f, kMax.y - keySize.y - kPad);
-            dl->AddRectFilled(kMin, kMax, IM_COL32(16, 14, 11, 235), UIScale::Px(2.0f));
-            dl->AddRect(kMin, kMax, MapDraw::WithAlpha(settings->TitleCol(), 0.55f), UIScale::Px(2.0f));
-            dl->AddText(defaultFont, keyFS, ImVec2(kMin.x + kPad, kMin.y + kPad * 0.5f),
-                        settings->BodyCol(), bind.c_str());
+            MapDraw::DrawKeyPlate(dl, defaultFont, std::floor(bodyFS * 0.7f), roseC, roseR, UIScale::Px(2.0f),
+                                  bind.c_str(), MapDraw::WithAlpha(settings->TitleCol(), 0.55f), settings->BodyCol());
             }
         }
 
@@ -2908,6 +3048,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
                                  settings->bodyColorB / 255.0f, 1.0f));
     // Keep Separator's layout advance, but draw the header's fading line below.
     ImGui::PushStyleColor(ImGuiCol_Separator,     ImVec4(0, 0, 0, 0));
+    NavPerf::Laps perfLaps("legend", "end");
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,    ImVec2(UIScale::Px(18.0f), UIScale::Px(18.0f)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,      ImVec2(UIScale::Px(8.0f),  UIScale::Px(6.0f)));
@@ -2915,6 +3056,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar |
                      ImGuiWindowFlags_NoScrollWithMouse)) {
+        perfLaps.Mark("begin");
         ImGui::SetWindowFontScale(effectiveBodyScale);
         const int controllerAction = _pendingControllerFilter.exchange(-1);
         Rect2D collapseRect{};
@@ -2951,6 +3093,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
             legendBg = BackgroundManager::GetBackground(BackgroundManager::Type::ListPanel,
                                                         settings->legendBgIndex);
         }
+        perfLaps.Mark("background");
         const bool  ownColors = bgMode == LegendBg::OwnColor;
         const ImU32 cardBg     = ownColors ? IM_COL32(settings->legendBgR, settings->legendBgG,
                                                       settings->legendBgB, settings->legendBgA)
@@ -2982,6 +3125,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
             wdl->PopClipRect();
         }
 
+        perfLaps.Mark("card");
+
         ImDrawList* hdrDl = ImGui::GetWindowDrawList();
 
         ImFont* defaultFont       = ImGui::GetFont();
@@ -3003,6 +3148,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
         titleW = ImGui::CalcTextSize(title.c_str()).x;
         if (titleFont) ImGui::PopFont();
         ImGui::SetWindowFontScale(effectiveBodyScale);
+
+        perfLaps.Mark("title");
 
         static constexpr std::uint32_t kModeTypes[] = { 1, 21, 4, 5, 20, 11, 32, 0, 0, 0, 0 };
         static_assert(std::size(kModeTypes) == static_cast<std::size_t>(FocusMode::kCount),
@@ -3056,6 +3203,7 @@ void MapMarkerRenderer::DrawFilterPanel() {
             labels[i]  = std::move(label);
             maxLabelW  = (std::max)(maxLabelW, ImGui::CalcTextSize(labels[i].c_str()).x);
         }
+        perfLaps.Mark("labels");
         {
             std::string setLbl = LocalizationManager::GetSingleton()->GetLabel("ListPanel.Settings");
             if (setLbl == "ListPanel.Settings") setLbl = "Settings";
@@ -3114,6 +3262,13 @@ void MapMarkerRenderer::DrawFilterPanel() {
             MapDraw::DrawChevronHandle(hdrDl, ImVec2(bx + btnSz * 0.5f, by + btnSz * 0.5f), btnSz,
                                        IM_PI * easedOpen,
                                        btnHover ? settings->BodyColHover() : settings->TitleCol());
+            if (settings->listPanelKey > 0) {
+                const std::string bind = InputHandler::FormatHotkeyWithModifier(
+                    settings->listPanelKey, settings->listPanelModifier);
+                MapDraw::DrawKeyPlate(hdrDl, defaultFont, std::floor(fs * 0.7f),
+                                      ImVec2(bx + btnSz * 0.5f, by + btnSz * 0.5f), btnSz * 0.5f, UIScale::Px(2.0f),
+                                      bind.c_str(), MapDraw::WithAlpha(settings->TitleCol(), 0.55f), settings->BodyCol());
+            }
 
             // Title: fades out as it collapses. Skipped entirely below ~2%
             // alpha so a fully collapsed strip does no text work at all.
@@ -3141,6 +3296,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
                                 (sepMin.y + sepMax.y) * 0.5f, easedOpen, 110);
         }
         ImGui::Spacing();
+
+        perfLaps.Mark("header");
 
         std::string  tipText;
         ImVec2       tipAnchor{};
@@ -3207,6 +3364,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
             }
         }
 
+        perfLaps.Mark("rowList");
+
         {
             ImGui::Spacing();
             const ImVec2 setMin = ImGui::GetCursorScreenPos();
@@ -3254,6 +3413,8 @@ void MapMarkerRenderer::DrawFilterPanel() {
                 tipAnchor = ImVec2(setMin.x + rowW + tipOffset, setMin.y);
             }
         }
+
+        perfLaps.Mark("settingsRow");
 
         if (!tipText.empty()) {
             ImDrawList* tipDl = ImGui::GetForegroundDrawList();

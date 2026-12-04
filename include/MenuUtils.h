@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
+#include "MapCompat.h"
 
 namespace MenuUtils {
 
@@ -181,7 +182,7 @@ namespace MenuUtils {
     }
 
     inline bool ShouldBlockMapOverlay() {
-        return IsDialogueHistoryOpen() || IsSKSEMenuFrameworkOpen();
+        return MapCompat::MapFeaturesOff() || IsDialogueHistoryOpen() || IsSKSEMenuFrameworkOpen();
     }
 
     inline bool IsMapModalOpen() {
@@ -189,7 +190,8 @@ namespace MenuUtils {
         return ui && (ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) ||
                       ui->IsMenuOpen(RE::Console::MENU_NAME) ||
                       ui->IsMenuOpen(RE::JournalMenu::MENU_NAME) ||
-                      ui->IsMenuOpen("MapExtension"));
+                      ui->IsMenuOpen("MapExtension") ||
+                      MapCompat::IsForeignMapMenuOpen());
     }
 
     // ============ Core Blocking Check ============

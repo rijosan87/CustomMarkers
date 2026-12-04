@@ -57,6 +57,8 @@ namespace {
     using SnapshotImage = MinimapRenderer::SnapshotImage;
     using EaseTime = std::chrono::steady_clock;
     constexpr float kSnapshotEaseSeconds = 0.120f;
+    constexpr float kFloorChangeEaseSeconds = 0.250f;
+    constexpr float kFloorChangeHeight = 20.0f;
 
     // Capture may touch these only after matching the Present thread ID. The
     // engine target remains borrowed; the pool alone owns reusable pixel copies.
@@ -73,6 +75,7 @@ namespace {
     Snapshot g_easeLatest, g_easeOld;
     EaseTime::time_point g_easeStarted{}, g_easeArrival{};
     float g_easeWeight = 1.0f;
+    float g_easeSeconds = kSnapshotEaseSeconds;
     std::vector<std::unique_ptr<SnapshotEaseDraw>> g_snapshotDraws;
 
     void LogSnapshotEase(const char* reason, std::uint64_t generation, float interval = 0.0f) {
@@ -147,7 +150,8 @@ namespace {
         srv->GetDesc(&view);
         const bool rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         const bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        if ((!rgba && !bgra) || desc.SampleDesc.Count != 1 || desc.ArraySize != 1 ||
+        const bool rgba16 = desc.Format == DXGI_FORMAT_R16G16B16A16_UNORM || desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if ((!rgba && !bgra && !rgba16) || desc.SampleDesc.Count != 1 || desc.ArraySize != 1 ||
             view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
             LogSnapshotEase("copy bypass: layout", generation);
             return {};
@@ -248,7 +252,7 @@ namespace {
         const auto now = EaseTime::now();
         const float elapsed = std::chrono::duration<float>(now - g_easeStarted).count();
         if (g_easeOld.image) {
-            g_easeWeight = SmoothstepLocal(std::clamp(elapsed / kSnapshotEaseSeconds, 0.0f, 1.0f));
+            g_easeWeight = SmoothstepLocal(std::clamp(elapsed / g_easeSeconds, 0.0f, 1.0f));
             if (g_easeWeight >= 1.0f) {
                 LogSnapshotEase("finished", g_easeLatest.generation);
                 g_easeOld = {};
@@ -266,6 +270,9 @@ namespace {
                 SnapshotEaseMap(g_easeLatest, snap, map);
             const bool interrupted = g_easeOld.image || interval < kSnapshotEaseSeconds;
             if (compatible && !interrupted) {
+                const bool floorChange = !snap.isExterior &&
+                    std::abs(snap.playerPos.z - g_easeLatest.playerPos.z) > kFloorChangeHeight;
+                g_easeSeconds = floorChange ? kFloorChangeEaseSeconds : kSnapshotEaseSeconds;
                 g_easeOld = g_easeLatest;
                 g_easeStarted = now;
                 g_easeWeight = 0.0f;
@@ -276,7 +283,7 @@ namespace {
             g_easeLatest = snap;
             g_easeLatest.entities.clear();
             g_easeArrival = now;
-            LogSnapshotEase(g_easeOld.image ? "started" : interrupted ? "newest wins" : "seed", snap.generation, interval);
+            LogSnapshotEase(g_easeOld.image ? (g_easeSeconds > kSnapshotEaseSeconds ? "started floor" : "started") : interrupted ? "newest wins" : "seed", snap.generation, interval);
         }
         g_snapshotVisible = true;
         g_snapshotViewMask = views;
@@ -335,7 +342,6 @@ namespace {
         return g_snapshotVisible && snap.image && snap.generation == g_easeLatest.generation
             ? snap.image->srv.Get() : snap.srv;
     }
-
 
 }  // namespace
 

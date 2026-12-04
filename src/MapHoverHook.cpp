@@ -1,4 +1,6 @@
 #include "MapHoverHook.h"
+#include "MapCompat.h"
+#include "HoverImageRenderer.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -60,7 +62,7 @@ namespace {
         void(*)(void* a_obj, void* a_menu, std::int32_t a_index, void* a_unk);
 
     bool CtrlHeld() {
-        return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        return !MapCompat::MapFeaturesOff() && (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     }
 
     constexpr std::uintptr_t kLocalMapBaseOffset = 0x60;
@@ -81,8 +83,11 @@ namespace {
                                      void* a_data, RE::GFxValue* a_result,
                                      const char* a_name, RE::GFxValue* a_args,
                                      RE::UPInt a_numArgs, bool a_isDObj) {
-        if (a_args && a_numArgs > 0 && CtrlHeld()) {
+        if (a_args && a_numArgs > 0 && a_args[0].IsNumber()) {
+            const auto idx = static_cast<std::int32_t>(a_args[0].GetNumber());
+            if (CtrlHeld() || !HoverImageRenderer::IsWithinLocalHoverRange(idx)) {
             a_args[0].SetNumber(-1.0);
+            }
         }
         return g_originalInvoke(a_this, a_data, a_result, a_name, a_args,
                                 a_numArgs, a_isDObj);
@@ -93,8 +98,11 @@ namespace {
         if (CtrlHeld()) {
             return;
         }
+        if (!HoverImageRenderer::IsWithinLocalHoverRange(a_index)) {
+            return;
+        }
 
-        if (IsWorldMapShowing()) {
+        if (IsWorldMapShowing() && MapCompat::OwnsHoverCard()) {
             static std::int32_t s_lastIdx = -2;
             if (a_index != s_lastIdx) {
                 s_lastIdx = a_index;

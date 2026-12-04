@@ -47,6 +47,7 @@ public:
     static void RequestControllerQuickMark() {
         GetSingleton()->_controllerQuickMarkRequested.store(true);
     }
+    static void RequestInspectZoom(int a_steps) { GetSingleton()->_inspectZoomSteps.fetch_add(a_steps); }
     static bool IsGlanceVisible() { return GetSingleton()->_glanceVisible.load(); }
     static void ToggleGlanceVisible() {
         auto* inst = GetSingleton();
@@ -71,6 +72,7 @@ public:
         RE::FormID worldSpaceID = 0;
         bool isExterior = false;
         RE::NiPoint3 playerPos{};
+        bool playerHeightSettled = true;
         float playerAngle = 0.0f;   // body yaw (data.angle.z)
         float cameraAngle = 0.0f;   // camera yaw from cameraRoot; == body yaw when camera aligned
         std::vector<PathTracker::Segment> segments;
@@ -132,6 +134,7 @@ private:
     SnapshotProjection _snapshot;
     std::atomic<bool> _refreshPending{false};
     bool _inspectWasHeld = false;
+    bool _glanceReframePending = false;
     std::atomic<InspectViewMode> _inspectMode{InspectViewMode::Cover};
     bool _inspectModeInited = false;
     bool _toggleWasDown = false;
@@ -148,6 +151,11 @@ private:
     std::atomic<bool> _controllerInspectActive{false};
     std::atomic<bool> _controllerModeToggleRequested{false};
     std::atomic<bool> _controllerQuickMarkRequested{false};
+    std::atomic<int> _inspectZoomSteps{0};
+    std::atomic<float> _inspectZoomUnits{0.0f};
+    float _inspectZoomBase = 0.0f;
+    bool SharpFramingActive() const;
+    float InspectRadarRange() const;
     std::atomic<bool> _glanceVisible{true};
     bool _glanceBackdropActive = false;  // one-shot log gate for the Glance backdrop
 
@@ -158,6 +166,8 @@ private:
     bool _lastDrawnExterior = false;
     bool _spaceFadeHold = false;
     std::chrono::steady_clock::time_point _spaceEnteredAt{};
+    float _lastPlayerZ = 0.0f;
+    std::chrono::steady_clock::time_point _playerZMovedAt{};
 
     float _retraceFade = 0.0f;
 

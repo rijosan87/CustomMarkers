@@ -106,6 +106,40 @@ namespace {
         std::snprintf(hex, sizeof(hex), "%08lX", argb);
         a_ini.SetValue(a_section, a_key, hex);
     }
+
+    void WriteLocalMapLegend(CSimpleIniA& a_ini, const Settings& a_settings) {
+        constexpr const char* kSection = "LocalMapLegend";
+        a_ini.SetLongValue(kSection, "Allies", a_settings.localLegendAllies ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Hostiles", a_settings.localLegendHostiles ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Neutral", a_settings.localLegendNeutral ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Wildlife", a_settings.localLegendWildlife ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Chests", a_settings.localLegendChests ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Barrels", a_settings.localLegendBarrels ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Sacks", a_settings.localLegendSacks ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Urns", a_settings.localLegendUrns ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Coffins", a_settings.localLegendCoffins ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Strongboxes", a_settings.localLegendStrongboxes ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Weapons", a_settings.localLegendWeapons ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Ammo", a_settings.localLegendAmmo ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Armor", a_settings.localLegendArmor ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Gold", a_settings.localLegendGold ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Keys", a_settings.localLegendKeys ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Potions", a_settings.localLegendPotions ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Food", a_settings.localLegendFood ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Drinks", a_settings.localLegendDrinks ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Books", a_settings.localLegendBooks ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "SoulGems", a_settings.localLegendSoulGems ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Scrolls", a_settings.localLegendScrolls ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "OreVeins", a_settings.localLegendOreVeins ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "CorpseHumanoids", a_settings.localLegendCorpseHumanoids ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "CorpseCreatures", a_settings.localLegendCorpseCreatures ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "IngredientsLoose", a_settings.localLegendIngredientsLoose ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Plants", a_settings.localLegendPlants ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Collapsed", a_settings.localLegendCollapsed ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "Shown", a_settings.localLegendShown ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "PosX", a_settings.localLegendPosX);
+        a_ini.SetLongValue(kSection, "PosY", a_settings.localLegendPosY);
+    }
 }
 
 void Settings::Load() {
@@ -135,6 +169,7 @@ void Settings::Load() {
     pathTrackModifier = static_cast<std::int32_t>(ini.GetLongValue("Hotkey", "PathTrackModifier", pathTrackModifier));
 
     language = ini.GetValue("Localization", "Language", language.c_str());
+    lastSeenVersion = ini.GetValue("Menu", "LastSeenVersion", lastSeenVersion.c_str());
     fontSize = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Localization", "FontSize", fontSize)), 10, 48);
     headingFontSize = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Localization", "HeadingFontSize", headingFontSize)), 0, 72);
 
@@ -151,6 +186,7 @@ void Settings::Load() {
 
     listPanelWidth = static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "Width", listPanelWidth));
     listPanelVisible = (ini.GetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L) != 0);
+    listPanelEnabled = (ini.GetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L) != 0);
 
     interfaceScale = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Appearance", "InterfaceScale", interfaceScale)), 50, 200);
     titleScale = std::clamp(static_cast<float>(ini.GetLongValue("Appearance", "TitleScale", static_cast<long>(titleScale * 100.0f + 0.5f))) / 100.0f, 0.5f, 3.0f);
@@ -174,6 +210,37 @@ void Settings::Load() {
     filterPosX = static_cast<std::int32_t>(ini.GetLongValue("Filters", "PosX", filterPosX));
     filterPosY = static_cast<std::int32_t>(ini.GetLongValue("Filters", "PosY", filterPosY));
     filterCollapsed = (ini.GetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L) != 0);
+
+    localLegendAllies = (ini.GetLongValue("LocalMapLegend", "Allies", localLegendAllies ? 1L : 0L) != 0);
+    localLegendHostiles = (ini.GetLongValue("LocalMapLegend", "Hostiles", localLegendHostiles ? 1L : 0L) != 0);
+    localLegendNeutral = (ini.GetLongValue("LocalMapLegend", "Neutral", localLegendNeutral ? 1L : 0L) != 0);
+    localLegendWildlife = (ini.GetLongValue("LocalMapLegend", "Wildlife", localLegendWildlife ? 1L : 0L) != 0);
+    localLegendChests = (ini.GetLongValue("LocalMapLegend", "Chests", localLegendChests ? 1L : 0L) != 0);
+    localLegendBarrels = (ini.GetLongValue("LocalMapLegend", "Barrels", localLegendBarrels ? 1L : 0L) != 0);
+    localLegendSacks = (ini.GetLongValue("LocalMapLegend", "Sacks", localLegendSacks ? 1L : 0L) != 0);
+    localLegendUrns = (ini.GetLongValue("LocalMapLegend", "Urns", localLegendUrns ? 1L : 0L) != 0);
+    localLegendCoffins = (ini.GetLongValue("LocalMapLegend", "Coffins", localLegendCoffins ? 1L : 0L) != 0);
+    localLegendStrongboxes = (ini.GetLongValue("LocalMapLegend", "Strongboxes", localLegendStrongboxes ? 1L : 0L) != 0);
+    localLegendWeapons = (ini.GetLongValue("LocalMapLegend", "Weapons", localLegendWeapons ? 1L : 0L) != 0);
+    localLegendAmmo = (ini.GetLongValue("LocalMapLegend", "Ammo", localLegendAmmo ? 1L : 0L) != 0);
+    localLegendArmor = (ini.GetLongValue("LocalMapLegend", "Armor", localLegendArmor ? 1L : 0L) != 0);
+    localLegendGold = (ini.GetLongValue("LocalMapLegend", "Gold", localLegendGold ? 1L : 0L) != 0);
+    localLegendKeys = (ini.GetLongValue("LocalMapLegend", "Keys", localLegendKeys ? 1L : 0L) != 0);
+    localLegendPotions = (ini.GetLongValue("LocalMapLegend", "Potions", localLegendPotions ? 1L : 0L) != 0);
+    localLegendFood = (ini.GetLongValue("LocalMapLegend", "Food", localLegendFood ? 1L : 0L) != 0);
+    localLegendDrinks = (ini.GetLongValue("LocalMapLegend", "Drinks", localLegendDrinks ? 1L : 0L) != 0);
+    localLegendBooks = (ini.GetLongValue("LocalMapLegend", "Books", localLegendBooks ? 1L : 0L) != 0);
+    localLegendSoulGems = (ini.GetLongValue("LocalMapLegend", "SoulGems", localLegendSoulGems ? 1L : 0L) != 0);
+    localLegendScrolls = (ini.GetLongValue("LocalMapLegend", "Scrolls", localLegendScrolls ? 1L : 0L) != 0);
+    localLegendOreVeins = (ini.GetLongValue("LocalMapLegend", "OreVeins", localLegendOreVeins ? 1L : 0L) != 0);
+    localLegendCorpseHumanoids = (ini.GetLongValue("LocalMapLegend", "CorpseHumanoids", localLegendCorpseHumanoids ? 1L : 0L) != 0);
+    localLegendCorpseCreatures = (ini.GetLongValue("LocalMapLegend", "CorpseCreatures", localLegendCorpseCreatures ? 1L : 0L) != 0);
+    localLegendIngredientsLoose = (ini.GetLongValue("LocalMapLegend", "IngredientsLoose", localLegendIngredientsLoose ? 1L : 0L) != 0);
+    localLegendPlants = (ini.GetLongValue("LocalMapLegend", "Plants", localLegendPlants ? 1L : 0L) != 0);
+    localLegendCollapsed = (ini.GetLongValue("LocalMapLegend", "Collapsed", localLegendCollapsed ? 1L : 0L) != 0);
+    localLegendShown = (ini.GetLongValue("LocalMapLegend", "Shown", localLegendShown ? 1L : 0L) != 0);
+    localLegendPosX = static_cast<std::int32_t>(ini.GetLongValue("LocalMapLegend", "PosX", localLegendPosX));
+    localLegendPosY = static_cast<std::int32_t>(ini.GetLongValue("LocalMapLegend", "PosY", localLegendPosY));
 
     listPanelUseCustomBg = (ini.GetLongValue("ListPanel", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L) != 0);
     listPanelBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("ListPanel", "BgIndex", listPanelBgIndex)));
@@ -209,6 +276,7 @@ void Settings::Load() {
     statCardShowSpouse = (ini.GetLongValue("StatCard", "ShowSpouse", statCardShowSpouse ? 1L : 0L) != 0);
     statCardShowCompanions = (ini.GetLongValue("StatCard", "ShowCompanions", statCardShowCompanions ? 1L : 0L) != 0);
     statCardDistanceUnits = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("StatCard", "DistanceUnits", statCardDistanceUnits)), 0, 1);
+    mapMode = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Compatibility", "MapMode", mapMode)), 0, 2);
 
     navGlanceInteriorVisible = (ini.GetLongValue("NavigationOverlay", "GlanceInteriorVisible", navGlanceInteriorVisible ? 1L : 0L) != 0);
     navGlanceExteriorVisible = (ini.GetLongValue("NavigationOverlay", "GlanceExteriorVisible", navGlanceExteriorVisible ? 1L : 0L) != 0);
@@ -240,6 +308,7 @@ void Settings::Load() {
     navGlanceHostileTrackOffset = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlanceHostileTrackOffset", navGlanceHostileTrackOffset)), -40, 40);
     navGlanceShowLabel = (ini.GetLongValue("NavigationOverlay", "GlanceShowLabel", navGlanceShowLabel ? 1L : 0L) != 0);
     navGlanceLabelScale = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "GlanceLabelScale", navGlanceLabelScale)), 0.5f, 3.0f);
+    ReadColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", nullptr, navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     navGlanceLabelShowDistance = (ini.GetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L) != 0);
     navGlanceLabelCombatEnemy = (ini.GetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L) != 0);
     navGlanceLabelShowIcon = (ini.GetLongValue("NavigationOverlay", "GlanceLabelShowIcon", navGlanceLabelShowIcon ? 1L : 0L) != 0);
@@ -251,7 +320,12 @@ void Settings::Load() {
     navInspectModeToggleModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectModeToggleModifier", navInspectModeToggleModifier));
     navInspectDefaultMode = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectDefaultMode", navInspectDefaultMode)), 0, 1);
     navInspectRadarRangeUnits = std::max(static_cast<float>(ini.GetLongValue("NavigationOverlay", "InspectRadarRangeUnits", static_cast<long>(navInspectRadarRangeUnits))), 100.0f);
+    navInspectOpacity = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "InspectOpacity", navInspectOpacity)), 0.2f, 1.0f);
     navGlanceRangeUnits = std::max(static_cast<float>(ini.GetLongValue("NavigationOverlay", "GlanceRangeUnits", static_cast<long>(navGlanceRangeUnits))), 200.0f);
+    navFloorSlice = ini.GetLongValue("NavigationOverlay", "FloorSlice", navFloorSlice ? 1L : 0L) != 0;
+    navFloorSliceAboveUnits = std::clamp(static_cast<float>(ini.GetLongValue("NavigationOverlay", "FloorSliceAboveUnits", static_cast<long>(navFloorSliceAboveUnits))), 100.0f, 2000.0f);
+    navLookSharpFraming = ini.GetLongValue("NavigationOverlay", "LookSharpFraming", navLookSharpFraming ? 1L : 0L) != 0;
+    navLookFramingStrength = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "LookFramingStrength", navLookFramingStrength)), 0.0f, 1.0f);
     navQuickMarkKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "QuickMarkKeyDIK", navQuickMarkKey));
     navQuickMarkModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "QuickMarkModifier", navQuickMarkModifier));
     navGlanceToggleKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "GlanceToggleKeyDIK", navGlanceToggleKey));
@@ -385,6 +459,9 @@ void Settings::Load() {
     navMaxRimMarkers = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "MaxRimMarkers", navMaxRimMarkers)), 1, 30);
     navRimShowUndiscovered = (ini.GetLongValue("NavigationOverlay", "RimShowUndiscovered", navRimShowUndiscovered ? 1L : 0L) != 0);
     navRimPngiiColors = (ini.GetLongValue("NavigationOverlay", "RimPngiiColors", navRimPngiiColors ? 1L : 0L) != 0);
+    navDoorDestinationIcons = (ini.GetLongValue("NavigationOverlay", "DoorDestinationIcons", navDoorDestinationIcons ? 1L : 0L) != 0);
+    navGlanceDoorIconSize = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlanceDoorIconSize", navGlanceDoorIconSize)), 6, 48);
+    navInspectDoorIconSize = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectDoorIconSize", navInspectDoorIconSize)), 12, 80);
     for (std::size_t i = 0; i < std::size(navRimMode); ++i) {
         const std::string key = std::string("RimShow") + MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
         navRimMode[i] = (ini.GetLongValue("NavigationOverlay", key.c_str(), navRimMode[i] ? 1L : 0L) != 0);
@@ -465,6 +542,7 @@ void Settings::Load() {
     cursorVerboseLog = (ini.GetLongValue("Logging", "CursorVerboseLog", cursorVerboseLog ? 1L : 0L) != 0);
     hudMarkerLog = (ini.GetLongValue("Logging", "HUDMarkerLog", hudMarkerLog ? 1L : 0L) != 0);
     rimMarkerLog = (ini.GetLongValue("Logging", "RimMarkerLog", rimMarkerLog ? 1L : 0L) != 0);
+    navRouteLog = (ini.GetLongValue("Logging", "NavRouteLog", navRouteLog ? 1L : 0L) != 0);
     beaconVerboseLog = (ini.GetLongValue("Logging", "BeaconVerboseLog", beaconVerboseLog ? 1L : 0L) != 0);
     lootBeamPerfLog = (ini.GetLongValue("Logging", "LootBeamPerfLog", lootBeamPerfLog ? 1L : 0L) != 0);
 
@@ -472,6 +550,7 @@ void Settings::Load() {
     mapStatsLog = (ini.GetLongValue("Logging", "MapStatsLog", mapStatsLog ? 1L : 0L) != 0);
     mapPinProjectionLog = (ini.GetLongValue("Logging", "MapPinProjectionLog", mapPinProjectionLog ? 1L : 0L) != 0);
     minimapSnapshotLog = (ini.GetLongValue("Logging", "MinimapSnapshotLog", minimapSnapshotLog ? 1L : 0L) != 0);
+    minimapPerfLog = (ini.GetLongValue("Logging", "MinimapPerfLog", minimapPerfLog ? 1L : 0L) != 0);
 
     enablePathTracking = (ini.GetLongValue("PathTracking", "Enabled", enablePathTracking ? 1L : 0L) != 0);
 
@@ -482,6 +561,29 @@ void Settings::Load() {
     pathTrailSmartSpacing = (ini.GetLongValue("PathTrail", "SmartSpacing", pathTrailSmartSpacing ? 1L : 0L) != 0);
     pathPulseEnabled = (ini.GetLongValue("PathTrail", "Pulse", pathPulseEnabled ? 1L : 0L) != 0);
     ReadColor3Hex(ini, "PathTrail", "PulseColor", "PulseColor", pathPulseColorR, pathPulseColorG, pathPulseColorB);
+
+    navRouteEnabled = (ini.GetLongValue("DestinationRoute", "Enabled", navRouteEnabled ? 1L : 0L) != 0);
+    navRouteShowInspect = (ini.GetLongValue("DestinationRoute", "ShowInspect", navRouteShowInspect ? 1L : 0L) != 0);
+    navRouteShowRadar = (ini.GetLongValue("DestinationRoute", "ShowRadar", navRouteShowRadar ? 1L : 0L) != 0);
+    navRouteShowWorldMap = (ini.GetLongValue("DestinationRoute", "ShowWorldMap", navRouteShowWorldMap ? 1L : 0L) != 0);
+    navRouteShowLocalMap = (ini.GetLongValue("DestinationRoute", "ShowLocalMap", navRouteShowLocalMap ? 1L : 0L) != 0);
+    navRouteShowMist = (ini.GetLongValue("DestinationRoute", "ShowMist", navRouteShowMist ? 1L : 0L) != 0);
+    navRouteAvoidSwimming = (ini.GetLongValue("DestinationRoute", "AvoidSwimming", navRouteAvoidSwimming ? 1L : 0L) != 0);
+    navRouteColorR = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ColorR", navRouteColorR)), 0, 255);
+    navRouteColorG = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ColorG", navRouteColorG)), 0, 255);
+    navRouteColorB = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ColorB", navRouteColorB)), 0, 255);
+    navRouteColorA = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ColorA", navRouteColorA)), 0, 255);
+    navRouteThickness = std::clamp(static_cast<float>(ini.GetLongValue("DestinationRoute", "Thickness", static_cast<long>(navRouteThickness * 100.0f + 0.5f))) / 100.0f, 1.0f, 8.0f);
+    navRouteGlowR = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "GlowR", navRouteGlowR)), 0, 255);
+    navRouteGlowG = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "GlowG", navRouteGlowG)), 0, 255);
+    navRouteGlowB = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "GlowB", navRouteGlowB)), 0, 255);
+    navRouteGlowA = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "GlowA", navRouteGlowA)), 0, 255);
+    navRouteChevronR = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ChevronR", navRouteChevronR)), 0, 255);
+    navRouteChevronG = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ChevronG", navRouteChevronG)), 0, 255);
+    navRouteChevronB = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ChevronB", navRouteChevronB)), 0, 255);
+    navRouteChevronA = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("DestinationRoute", "ChevronA", navRouteChevronA)), 0, 255);
+    navRouteHazardCount = std::clamp(static_cast<int>(ini.GetLongValue("DestinationRoute", "MistPieces", navRouteHazardCount)), 1, 40);
+    navRouteHazardSpacing = std::clamp(static_cast<float>(ini.GetDoubleValue("DestinationRoute", "MistSpacing", navRouteHazardSpacing)), 100.0f, 1000.0f);
 
     markerIconScale = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "IconScale", static_cast<long>(markerIconScale * 100.0f + 0.5f))) / 100.0f, 0.5f, 2.0f);
     ReadColor4Hex(ini, "Markers", "PinTint", "PinTint", pinTintR, pinTintG, pinTintB, pinTintA);
@@ -549,6 +651,7 @@ void Settings::Save() {
     ini.SetLongValue("Hotkey", "PathTrackModifier", pathTrackModifier);
 
     ini.SetValue("Localization", "Language", language.c_str());
+    ini.SetValue("Menu", "LastSeenVersion", lastSeenVersion.c_str());
     ini.SetLongValue("Localization", "FontSize", fontSize);
     ini.SetLongValue("Localization", "HeadingFontSize", headingFontSize);
 
@@ -557,12 +660,14 @@ void Settings::Save() {
     ini.SetLongValue("Logging", "CursorVerboseLog", cursorVerboseLog ? 1L : 0L);
     ini.SetLongValue("Logging", "HUDMarkerLog", hudMarkerLog ? 1L : 0L);
     ini.SetLongValue("Logging", "RimMarkerLog", rimMarkerLog ? 1L : 0L);
+    ini.SetLongValue("Logging", "NavRouteLog", navRouteLog ? 1L : 0L);
     ini.SetLongValue("Logging", "BeaconVerboseLog", beaconVerboseLog ? 1L : 0L);
     ini.SetLongValue("Logging", "LootBeamPerfLog", lootBeamPerfLog ? 1L : 0L);
     ini.SetLongValue("Logging", "QuestRowLog", questRowLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MapStatsLog", mapStatsLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MapPinProjectionLog", mapPinProjectionLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MinimapSnapshotLog", minimapSnapshotLog ? 1L : 0L);
+    ini.SetLongValue("Logging", "MinimapPerfLog", minimapPerfLog ? 1L : 0L);
 
     ini.SetLongValue("Menu", "SettingsKey", menuSettingsKey);
     ini.SetLongValue("Menu", "SettingsModifier", menuSettingsModifier);
@@ -574,6 +679,7 @@ void Settings::Save() {
 
     ini.SetLongValue("ListPanel", "Width", listPanelWidth);
     ini.SetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L);
+    ini.SetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L);
     ini.SetLongValue("ListPanel", "ShowOverview", listShowOverview ? 1L : 0L);
     ini.SetLongValue("ListPanel", "ShowActiveQuests", listShowActiveQuests ? 1L : 0L);
     ini.SetLongValue("ListPanel", "ShowCompanions", listShowCompanions ? 1L : 0L);
@@ -599,6 +705,7 @@ void Settings::Save() {
     ini.SetLongValue("Filters", "PosX", filterPosX);
     ini.SetLongValue("Filters", "PosY", filterPosY);
     ini.SetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L);
+    WriteLocalMapLegend(ini, *this);
 
     ini.SetLongValue("StatCard", "NoteScale", static_cast<long>(noteTextScale * 100.0f + 0.5f));
     ini.SetLongValue("StatCard", "Anchor", statCardAnchor);
@@ -618,6 +725,7 @@ void Settings::Save() {
     ini.SetLongValue("StatCard", "ShowSpouse", statCardShowSpouse ? 1L : 0L);
     ini.SetLongValue("StatCard", "ShowCompanions", statCardShowCompanions ? 1L : 0L);
     ini.SetLongValue("StatCard", "DistanceUnits", statCardDistanceUnits);
+    ini.SetLongValue("Compatibility", "MapMode", mapMode);
 
     ini.SetLongValue("NavigationOverlay", "GlanceInteriorVisible", navGlanceInteriorVisible ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceExteriorVisible", navGlanceExteriorVisible ? 1L : 0L);
@@ -642,6 +750,7 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "GlanceHostileTrackOffset", navGlanceHostileTrackOffset);
     ini.SetLongValue("NavigationOverlay", "GlanceShowLabel", navGlanceShowLabel ? 1L : 0L);
     ini.SetDoubleValue("NavigationOverlay", "GlanceLabelScale", navGlanceLabelScale);
+    WriteColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelShowIcon", navGlanceLabelShowIcon ? 1L : 0L);
@@ -652,7 +761,12 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "InspectModeToggleModifier", navInspectModeToggleModifier);
     ini.SetLongValue("NavigationOverlay", "InspectDefaultMode", navInspectDefaultMode);
     ini.SetLongValue("NavigationOverlay", "InspectRadarRangeUnits", static_cast<long>(navInspectRadarRangeUnits));
+    ini.SetDoubleValue("NavigationOverlay", "InspectOpacity", navInspectOpacity);
     ini.SetLongValue("NavigationOverlay", "GlanceRangeUnits", static_cast<long>(navGlanceRangeUnits));
+    ini.SetLongValue("NavigationOverlay", "FloorSlice", navFloorSlice ? 1L : 0L);
+    ini.SetLongValue("NavigationOverlay", "FloorSliceAboveUnits", static_cast<long>(navFloorSliceAboveUnits));
+    ini.SetLongValue("NavigationOverlay", "LookSharpFraming", navLookSharpFraming ? 1L : 0L);
+    ini.SetDoubleValue("NavigationOverlay", "LookFramingStrength", navLookFramingStrength);
     ini.SetLongValue("NavigationOverlay", "QuickMarkKeyDIK", navQuickMarkKey);
     ini.SetLongValue("NavigationOverlay", "QuickMarkModifier", navQuickMarkModifier);
     ini.SetLongValue("NavigationOverlay", "GlanceToggleKeyDIK", navGlanceToggleKey);
@@ -767,6 +881,9 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "MaxRimMarkers", navMaxRimMarkers);
     ini.SetLongValue("NavigationOverlay", "RimShowUndiscovered", navRimShowUndiscovered ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "RimPngiiColors", navRimPngiiColors ? 1L : 0L);
+    ini.SetLongValue("NavigationOverlay", "DoorDestinationIcons", navDoorDestinationIcons ? 1L : 0L);
+    ini.SetLongValue("NavigationOverlay", "GlanceDoorIconSize", navGlanceDoorIconSize);
+    ini.SetLongValue("NavigationOverlay", "InspectDoorIconSize", navInspectDoorIconSize);
     for (std::size_t i = 0; i < std::size(navRimMode); ++i) {
         const std::string key = std::string("RimShow") + MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
         ini.SetLongValue("NavigationOverlay", key.c_str(), navRimMode[i] ? 1L : 0L);
@@ -829,6 +946,29 @@ void Settings::Save() {
     ini.SetLongValue("PathTrail", "SmartSpacing", pathTrailSmartSpacing ? 1L : 0L);
     ini.SetLongValue("PathTrail", "Pulse", pathPulseEnabled ? 1L : 0L);
     WriteColor3Hex(ini, "PathTrail", "PulseColor", pathPulseColorR, pathPulseColorG, pathPulseColorB);
+
+    ini.SetLongValue("DestinationRoute", "Enabled", navRouteEnabled ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ShowInspect", navRouteShowInspect ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ShowRadar", navRouteShowRadar ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ShowWorldMap", navRouteShowWorldMap ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ShowLocalMap", navRouteShowLocalMap ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ShowMist", navRouteShowMist ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "AvoidSwimming", navRouteAvoidSwimming ? 1L : 0L);
+    ini.SetLongValue("DestinationRoute", "ColorR", navRouteColorR);
+    ini.SetLongValue("DestinationRoute", "ColorG", navRouteColorG);
+    ini.SetLongValue("DestinationRoute", "ColorB", navRouteColorB);
+    ini.SetLongValue("DestinationRoute", "ColorA", navRouteColorA);
+    ini.SetLongValue("DestinationRoute", "Thickness", static_cast<long>(navRouteThickness * 100.0f + 0.5f));
+    ini.SetLongValue("DestinationRoute", "GlowR", navRouteGlowR);
+    ini.SetLongValue("DestinationRoute", "GlowG", navRouteGlowG);
+    ini.SetLongValue("DestinationRoute", "GlowB", navRouteGlowB);
+    ini.SetLongValue("DestinationRoute", "GlowA", navRouteGlowA);
+    ini.SetLongValue("DestinationRoute", "ChevronR", navRouteChevronR);
+    ini.SetLongValue("DestinationRoute", "ChevronG", navRouteChevronG);
+    ini.SetLongValue("DestinationRoute", "ChevronB", navRouteChevronB);
+    ini.SetLongValue("DestinationRoute", "ChevronA", navRouteChevronA);
+    ini.SetLongValue("DestinationRoute", "MistPieces", navRouteHazardCount);
+    ini.SetDoubleValue("DestinationRoute", "MistSpacing", navRouteHazardSpacing);
 
     ini.SetLongValue("Markers", "IconScale", static_cast<long>(markerIconScale * 100.0f + 0.5f));
     WriteColor4Hex(ini, "Markers", "PinTint", pinTintR, pinTintG, pinTintB, pinTintA);
@@ -894,6 +1034,7 @@ void Settings::SavePositions() {
     ini.SetLongValue("ListPanel", "PosY", listPanelPosY);
     ini.SetLongValue("ListPanel", "ActiveTab", listActiveTab);
     ini.SetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L);
+    ini.SetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L);
     ini.SetLongValue("Filters", "PosX", filterPosX);
     ini.SetLongValue("Filters", "PosY", filterPosY);
     ini.SetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L);
@@ -903,6 +1044,58 @@ void Settings::SavePositions() {
     }
     if (const SI_Error rc = ini.SaveFile(path.c_str()); rc < SI_OK) {
         logger::error("Failed to save CustomMarkers.ini positions to '{}': SimpleIni error {}",
+                      path.string(), rc);
+    }
+}
+
+void Settings::SaveLocalMapLegend() {
+    const auto path = GetIniPath();
+
+    CSimpleIniA ini;
+    ini.SetUnicode();
+    if (!fs::exists(path)) {
+        Save();
+        return;
+    }
+    if (const SI_Error rc = ini.LoadFile(path.c_str()); rc < SI_OK) {
+        logger::error("Refusing to overwrite unreadable CustomMarkers.ini at '{}': SimpleIni error {}",
+                      path.string(), rc);
+        return;
+    }
+
+    WriteLocalMapLegend(ini, *this);
+
+    if (!EnsureIniDirectory(path)) {
+        return;
+    }
+    if (const SI_Error rc = ini.SaveFile(path.c_str()); rc < SI_OK) {
+        logger::error("Failed to save CustomMarkers.ini local map legend to '{}': SimpleIni error {}",
+                      path.string(), rc);
+    }
+}
+
+void Settings::SaveLastSeenVersion() {
+    const auto path = GetIniPath();
+
+    CSimpleIniA ini;
+    ini.SetUnicode();
+    if (!fs::exists(path)) {
+        Save();
+        return;
+    }
+    if (const SI_Error rc = ini.LoadFile(path.c_str()); rc < SI_OK) {
+        logger::error("Refusing to overwrite unreadable CustomMarkers.ini at '{}': SimpleIni error {}",
+                      path.string(), rc);
+        return;
+    }
+
+    ini.SetValue("Menu", "LastSeenVersion", lastSeenVersion.c_str());
+
+    if (!EnsureIniDirectory(path)) {
+        return;
+    }
+    if (const SI_Error rc = ini.SaveFile(path.c_str()); rc < SI_OK) {
+        logger::error("Failed to save CustomMarkers.ini last seen version to '{}': SimpleIni error {}",
                       path.string(), rc);
     }
 }

@@ -35,4 +35,6 @@ namespace RimMarkerSource {
     std::shared_ptr<const Snapshot> Get();
 
     void Invalidate();
+
+    RE::NiPoint2 RootOffset(RE::TESWorldSpace* a_world);
 }

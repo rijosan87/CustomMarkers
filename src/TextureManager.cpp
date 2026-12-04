@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <fstream>
 #include <unordered_map>
+#include <unordered_set>
+#include <imgui.h>
 #include <vector>
 #include <Windows.h>
 
@@ -39,15 +41,14 @@ namespace TextureManager {
     static constexpr const char* ICONS_PATH = "Data\\Interface\\CustomMarkers\\Icons\\";
 
     static const char* GetIconsPath() {
-        static const std::string kPrimary = "Data\\Interface\\CustomMarkers\\Icons\\";
-        static const std::string kLegacy = "Data\\Interface\\CustomMapMarkers\\Icons\\";
-        if (std::filesystem::exists(kPrimary)) {
-            return kPrimary.c_str();
-        }
-        if (std::filesystem::exists(kLegacy)) {
-            return kLegacy.c_str();
-        }
-        return kPrimary.c_str();
+        static const std::string iconsPath = [] {
+            const std::string primary = "Data\\Interface\\CustomMarkers\\Icons\\";
+            const std::string legacy = "Data\\Interface\\CustomMapMarkers\\Icons\\";
+            if (std::filesystem::exists(primary)) return primary;
+            if (std::filesystem::exists(legacy)) return legacy;
+            return primary;
+        }();
+        return iconsPath.c_str();
     }
 
     static std::wstring UTF8ToWide(const std::string& utf8) {
@@ -84,7 +85,6 @@ namespace TextureManager {
     static std::string SwapExt(const std::string& p, const char* ext) {
         return p.substr(0, p.size() - 4) + ext;
     }
-
 
     static HRESULT RasterizeSVG(const std::string& bytes, SvgKind kind, DirectX::ScratchImage& out,
                                     int iconPx = kSvgIconPx) {
@@ -159,6 +159,23 @@ namespace TextureManager {
     void Init(ID3D11Device* device) {
         g_Device = device;
         logger::info("TextureManager initialized");
+    }
+
+    void PreloadIcons() {
+        const auto started = std::chrono::steady_clock::now();
+        std::unordered_set<std::string> names;
+        std::error_code ec;
+        for (const auto& file : std::filesystem::directory_iterator(GetIconsPath(), ec)) {
+            const auto ext = file.path().extension().string();
+            if (_stricmp(ext.c_str(), ".png") != 0 && _stricmp(ext.c_str(), ".svg") != 0) continue;
+            names.insert(file.path().stem().string());
+        }
+        int loaded = 0;
+        for (const auto& name : names) {
+            if (GetIconByName(name)) ++loaded;
+        }
+        logger::info("TextureManager: preloaded {} of {} icons in {:.1f}ms", loaded, names.size(),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 
     void Shutdown() {
@@ -347,6 +364,10 @@ namespace TextureManager {
         if (const auto it = g_ExactBySize.find(key); it != g_ExactBySize.end()) {
             return it->second ? it->second : base;
         }
+        static int lastRasterFrame = -1;
+        const int frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -2;
+        if (frame == lastRasterFrame) return base;
+        lastRasterFrame = frame;
         g_ExactBySize[key] = nullptr;
 
         DirectX::ScratchImage image;
@@ -370,7 +391,6 @@ namespace TextureManager {
         return srv;
     }
 
-
     ID3D11ShaderResourceView* GetCategoryIcon(std::uint32_t iconType, bool a_local) {
         if (const auto* pack = PNGIIBridge::MapIconPath(iconType, a_local)) {
             if (auto* srv = LoadCached(*pack, true)) return srv;
@@ -386,6 +406,21 @@ namespace TextureManager {
 
     ID3D11ShaderResourceView* GetPackIcon(const std::string& a_path) {
         return LoadCached(a_path, true);
+    }
+
+    bool PreloadPackIcons() {
+        if (!g_Device || !PNGIIBridge::IsReady()) return false;
+        const auto started = std::chrono::steady_clock::now();
+        constexpr std::uint32_t kIconTypes = 62;
+        int loaded = 0;
+        for (std::uint32_t type = 0; type < kIconTypes; ++type) {
+            for (const bool local : { false, true }) {
+                if (const auto* pack = PNGIIBridge::MapIconPath(type, local); pack && LoadCached(*pack, true)) ++loaded;
+            }
+        }
+        logger::info("TextureManager: preloaded {} pack map icons in {:.1f}ms", loaded,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+        return true;
     }
 
     Size GetTextureSize(ID3D11ShaderResourceView* srv) {

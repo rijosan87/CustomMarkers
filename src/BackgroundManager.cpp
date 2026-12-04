@@ -3,12 +3,14 @@
 // STATUS
 
 #include "BackgroundManager.h"
+#include "Settings.h"
 #include "TextureManager.h"
 
 #include <SKSE/SKSE.h>
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 
 namespace logger = SKSE::log;
@@ -107,6 +109,19 @@ namespace BackgroundManager {
         const std::string& filename = GetBackgroundName(type, index);
         if (filename.empty()) return nullptr;
         return TextureManager::GetTexture(std::string(GetBackgroundsPath()) + filename);
+    }
+
+    void PreloadChosen() {
+        const auto started = std::chrono::steady_clock::now();
+        const auto* settings = Settings::GetSingleton();
+        if (settings->listPanelUseCustomBg)
+            GetBackground(Type::ListPanel, settings->listPanelBgIndex);
+        if (static_cast<Settings::LegendBg>(settings->legendBgMode) == Settings::LegendBg::Image)
+            GetBackground(Type::ListPanel, settings->legendBgIndex);
+        logger::info("BackgroundManager: preloaded chosen backgrounds list={} legend={} in {:.1f}ms",
+            settings->listPanelUseCustomBg ? settings->listPanelBgIndex : 0,
+            settings->legendBgMode == static_cast<int>(Settings::LegendBg::Image) ? settings->legendBgIndex : 0,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 
     std::vector<BackgroundEntry> GetBackgroundEntries(Type type) {

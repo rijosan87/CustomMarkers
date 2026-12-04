@@ -8,6 +8,7 @@ namespace PNGII::API
 	inline constexpr std::uint32_t kVersion2 = 2;
 	inline constexpr std::uint32_t kVersion3 = 3;
 	inline constexpr std::uint32_t kVersion4 = 4;
+	inline constexpr std::uint32_t kVersion5 = 5;
 	inline constexpr char kExportName[] = "PNGII_RequestAPI";
 
 	enum class Result : std::uint32_t
@@ -96,6 +97,21 @@ namespace PNGII::API
 	using GetColorGenerationFunction = Result (*)(std::uint32_t* generation) noexcept;
 
 	struct InterfaceV4
+	{
+		std::uint32_t version;
+		std::uint32_t structSize;
+		ResolveIconFunction resolveIcon;
+		GetIconLabelFunction getIconLabel;
+		ResolveMapMarkerIconFunction resolveMapMarkerIcon;
+		GetMapMarkerIconCountFunction getMapMarkerIconCount;
+		GetMapMarkerIconFunction getMapMarkerIcon;
+		ReadIconFileFunction readIconFile;
+		ResolveIconColorFunction resolveIconColor;
+		ResolveMapMarkerColorFunction resolveMapMarkerColor;
+		GetColorGenerationFunction getColorGeneration;
+	};
+
+	struct InterfaceV5
 	{
 		std::uint32_t version;
 		std::uint32_t structSize;

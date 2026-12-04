@@ -43,6 +43,7 @@ public:
 
     // Toggle the custom marker list panel.
     void ToggleListPanel();
+    void TogglePanels();
 
     void OpenTerrainMenu();
 
@@ -93,6 +94,7 @@ private:
     std::atomic<std::uint32_t> _removeButtonTarget{ 0 }; // X button under the cursor
     std::atomic<std::uint32_t> _destButtonTarget{ 0 };   // Set/Clear-destination btn under cursor
     std::atomic<std::uint32_t> _editButtonTarget{ 0 };   // Edit-Note button under cursor
+    std::atomic<bool>          _localMapShown{ false };
     std::atomic<bool>          _showListPanel{ true };  // seeded from Settings::listPanelVisible between map sessions
 
     float                      _listScrollY[static_cast<std::size_t>(ListTab::Count)] = {};

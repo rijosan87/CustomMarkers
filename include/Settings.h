@@ -22,12 +22,16 @@ public:
 
     void SavePositions();
 
+    void SaveLocalMapLegend();
+    void SaveLastSeenVersion();
+
     std::int32_t listPanelKey      = 0x2E;  // C
     std::int32_t listPanelModifier = 0;
     std::int32_t pathTrackKey      = 0x14;  // T
     std::int32_t pathTrackModifier = 0;
 
     std::string language = "CustomMarkers_en";
+    std::string lastSeenVersion;
 
     std::int32_t fontSize = 18;
     std::int32_t headingFontSize = 28;
@@ -55,6 +59,7 @@ public:
     // MapMarkerRenderer::DrawListPanel(); these replace the former literals.
     std::int32_t listPanelWidth = 275;   // panel width in px
     bool listPanelVisible = true;
+    bool listPanelEnabled = true;
     // Top-left screen position. -1 = unset, fall back to old top-right anchor.
     // Hand-drawn panel has no ImGui window, so drag is tracked off MenuCursor.
     std::int32_t listPanelPosX = 1530;
@@ -92,12 +97,90 @@ public:
     std::int32_t filterPosY = 45;
     bool         filterCollapsed = true;
 
+    bool         localLegendAllies = true;
+    bool         localLegendHostiles = true;
+    bool         localLegendNeutral = true;
+    bool         localLegendWildlife = true;
+    bool         localLegendChests = true;
+    bool         localLegendBarrels = true;
+    bool         localLegendSacks = true;
+    bool         localLegendUrns = true;
+    bool         localLegendCoffins = true;
+    bool         localLegendStrongboxes = true;
+    bool         localLegendWeapons = true;
+    bool         localLegendAmmo = true;
+    bool         localLegendArmor = true;
+    bool         localLegendGold = true;
+    bool         localLegendKeys = true;
+    bool         localLegendPotions = true;
+    bool         localLegendFood = true;
+    bool         localLegendDrinks = true;
+    bool         localLegendBooks = true;
+    bool         localLegendSoulGems = true;
+    bool         localLegendScrolls = true;
+    bool         localLegendOreVeins = true;
+    bool         localLegendCorpseHumanoids = true;
+    bool         localLegendCorpseCreatures = true;
+    bool         localLegendIngredientsLoose = true;
+    bool         localLegendPlants = false;
+    bool         localLegendCollapsed = false;
+    bool         localLegendShown = true;
+    std::int32_t localLegendPosX = -1;
+    std::int32_t localLegendPosY = -1;
+
+    bool LocalLegendShows(EntityMarkerSource::Category a_cat, EntityMarkerSource::SubCategory a_sub) const {
+        using Cat = EntityMarkerSource::Category;
+        using Sub = EntityMarkerSource::SubCategory;
+        switch (a_sub) {
+            case Sub::ContChest:      return localLegendChests;
+            case Sub::ContBarrel:     return localLegendBarrels;
+            case Sub::ContSack:
+            case Sub::ContSatchel:    return localLegendSacks;
+            case Sub::ContUrn:        return localLegendUrns;
+            case Sub::ContCoffin:     return localLegendCoffins;
+            case Sub::ContStrongbox:  return localLegendStrongboxes;
+            case Sub::LootWeapon:     return localLegendWeapons;
+            case Sub::LootAmmo:       return localLegendAmmo;
+            case Sub::LootArmor:      return localLegendArmor;
+            case Sub::LootGold:
+            case Sub::LootCoinPurse:  return localLegendGold;
+            case Sub::LootKey:        return localLegendKeys;
+            case Sub::LootPotion:     return localLegendPotions;
+            case Sub::LootFood:       return localLegendFood;
+            case Sub::LootDrink:      return localLegendDrinks;
+            case Sub::LootSpellTome:
+            case Sub::LootBook:       return localLegendBooks;
+            case Sub::LootSoulGem:    return localLegendSoulGems;
+            case Sub::LootScroll:     return localLegendScrolls;
+            case Sub::LootOreVein:    return localLegendOreVeins;
+            case Sub::CorpseHumanoid: return localLegendCorpseHumanoids;
+            case Sub::CorpseCreature: return localLegendCorpseCreatures;
+            case Sub::IngrLoose:      return localLegendIngredientsLoose;
+            case Sub::IngrPlant:      return localLegendPlants;
+            case Sub::DoorLoad:
+            case Sub::DoorRegular:    return false;
+            default: break;
+        }
+        switch (a_cat) {
+            case Cat::Container:  return localLegendChests || localLegendBarrels || localLegendSacks ||
+                                          localLegendUrns || localLegendCoffins || localLegendStrongboxes;
+            case Cat::LooseLoot:  return localLegendWeapons || localLegendAmmo || localLegendArmor ||
+                                          localLegendGold || localLegendKeys || localLegendPotions ||
+                                          localLegendFood || localLegendDrinks || localLegendBooks ||
+                                          localLegendSoulGems || localLegendScrolls || localLegendOreVeins;
+            case Cat::Corpse:     return localLegendCorpseHumanoids || localLegendCorpseCreatures;
+            case Cat::Ingredient: return localLegendIngredientsLoose || localLegendPlants;
+            case Cat::Door:       return false;
+        }
+        return false;
+    }
+
     float        noteTextScale = 0.85f;
 
     std::int32_t statCardAnchor  = 3;
     std::int32_t statCardOffsetX = 20;
     std::int32_t statCardOffsetY = 0;
-    std::int32_t markerHoverRange = 40;
+    std::int32_t markerHoverRange = 50;
 
     // Controls the Type, Hold, Bounty, and Cleared rows on vanilla marker hovers.
     // The marker name, note, and image remain independent.
@@ -116,6 +199,8 @@ public:
     bool         statCardShowCompanions = true;
     // 0 = Metric (m, km), 1 = Imperial (ft, mi).
     std::int32_t statCardDistanceUnits  = 0;
+
+    std::int32_t mapMode = 0;
 
     std::int32_t titleColorR = 255, titleColorG = 220, titleColorB = 140; // gold
     std::int32_t bodyColorR  = 236, bodyColorG  = 210, bodyColorB  = 160; // warm off-white
@@ -154,16 +239,14 @@ public:
     // defaults land the disc top-right on a 1920x1080 display.
     int navGlancePosX = 1594;
     int navGlancePosY = 65;
-    int navGlanceSize = 190;
+    int navGlanceSize = 250;
     int navGlanceShape = 0;  // 0 = Circle, 1 = Square
     int navGlanceOrientation = 1;  // 0 = Fixed North, 1 = Follow Camera
     // N/E/S/W drawn just outside the rim; they follow the same rotation as the glyphs.
     bool navGlanceShowCardinals = true;
     int navGlanceCardinalOffset = -24;
-    // 0 = the outer band, icon edge just outside the rim.
-    int navGlanceRimIconOffset = 10;
-    // Backing ring under the rim icons; width follows pin size and rim icon offset.
-    bool navGlanceRimBand = true;
+    int navGlanceRimIconOffset = 4;
+    bool navGlanceRimBand = false;
     // Radar's own border, independent of the global panel border. Default matches that border's default.
     std::int32_t navGlanceBorderR = 140, navGlanceBorderG = 115;
     std::int32_t navGlanceBorderB = 65, navGlanceBorderA = 255;
@@ -173,7 +256,8 @@ public:
     int navGlanceHostileTrackOffset = 6;
     // Location name under the radar, same source and style as the Inspect title.
     bool navGlanceShowLabel = true;
-    float navGlanceLabelScale = 0.7f;
+    float navGlanceLabelScale = 0.55f;
+    std::int32_t navGlanceLabelColorR = 255, navGlanceLabelColorG = 220, navGlanceLabelColorB = 140;
     bool navGlanceLabelShowDistance = true;
     bool navGlanceLabelShowIcon = true;
     bool navGlanceLabelCombatEnemy = true;
@@ -185,6 +269,7 @@ public:
     std::int32_t navInspectModeToggleModifier = 0;
     int navInspectDefaultMode = 0;                     // 0 = Cell, 1 = Radar
     float navInspectRadarRangeUnits = 3000.0f;       // Radar frustum width, world units
+    float navInspectOpacity = 1.0f;
 
     std::int32_t navQuickMarkKey      = 0x21;  // F
     std::int32_t navQuickMarkModifier = 0;
@@ -205,6 +290,11 @@ public:
     std::int32_t lookPinModifier = 2;     // Ctrl
 
     float navGlanceRangeUnits = 2000.0f;
+
+    bool  navFloorSlice = false;
+    float navFloorSliceAboveUnits = 250.0f;
+    bool         navLookSharpFraming = true;
+    float        navLookFramingStrength = 1.0f;
 
     bool navGlanceEntContChest      = true;
     bool navGlanceEntContBarrel     = false;
@@ -231,7 +321,7 @@ public:
     bool navGlanceEntDoorLoad       = true;
     bool navGlanceEntDoorRegular    = false;
     bool navGlanceEntIngrLoose      = false;
-    bool navGlanceEntIngrPlant      = true;
+    bool navGlanceEntIngrPlant      = false;
 
     bool navInspectEntContChest      = true;
     bool navInspectEntContBarrel     = true;
@@ -256,7 +346,7 @@ public:
     bool navInspectEntDoorLoad       = true;
     bool navInspectEntDoorRegular    = true;
     bool navInspectEntIngrLoose      = true;
-    bool navInspectEntIngrPlant      = true;
+    bool navInspectEntIngrPlant      = false;
 
     std::int32_t navGlanceEntityIconSize  = 22;
     std::int32_t navInspectEntityIconSize = 26;
@@ -271,7 +361,7 @@ public:
     bool navEntityIcon3D = false;
     bool navEntityIconShadow = false;
 
-    std::int32_t navGlancePinSize  = 14;
+    std::int32_t navGlancePinSize  = 18;
     std::int32_t navInspectPinSize = 18;
 
     bool GlanceSubEnabled(EntityMarkerSource::Category a_cat, EntityMarkerSource::SubCategory a_sub) const {
@@ -397,9 +487,9 @@ public:
     bool navActorShowAnimal   = true;   // non-hostile wildlife dots (grey)
     std::int32_t navGlanceActorDotSize  = 5;
     std::int32_t navInspectActorDotSize = 6;
-    float navActorProximityUnits = 1200.0f;
+    float navActorProximityUnits = 1500.0f;
     bool navActorHostilesOnRim = true;
-    float navActorHostileRangeUnits = 3000.0f;
+    float navActorHostileRangeUnits = 3800.0f;
     // Off: off-radar enemies stay dots. Merge angle also sets the minimum arc width per enemy.
     bool navActorHostileArcs = true;
     int navActorHostileArcMergeAngle = 15;
@@ -419,6 +509,9 @@ public:
     std::int32_t navMaxRimMarkers = 15;
     bool navRimShowUndiscovered = false;
     bool navRimPngiiColors = true;
+    bool navDoorDestinationIcons = false;
+    std::int32_t navGlanceDoorIconSize = 28;
+    std::int32_t navInspectDoorIconSize = 32;
     bool navRimMode[11] = { true, true, true, true, true, true, true, true, false, false, true };
 
     bool         navBeaconVisible = true;
@@ -442,6 +535,8 @@ public:
     bool         hudMarkerLog = false;
     bool         rimMarkerLog = false;
 
+    bool         navRouteLog = false;
+
     bool         beaconVerboseLog = false;
     bool         lootBeamPerfLog = false;
 
@@ -452,6 +547,7 @@ public:
     bool         mapPinProjectionLog = false;
     // Snapshot pipeline and GPU pixel readback diagnostics. Readback can stall; default off.
     bool         minimapSnapshotLog = false;
+    bool         minimapPerfLog = false;
 
     float lootBeamRangeUnits = 2100.0f;
     float lootBeamZBandUnits = 350.0f;
@@ -526,13 +622,26 @@ public:
     bool navGlanceShowTrail     = true;
     bool navInspectShowTrail    = true;
 
-    // Master switch for interior path tracking recording and rendering.
-    bool         enablePathTracking = true;
+    bool         enablePathTracking = false;
 
     bool         pathTrailVisible = true;
     std::int32_t pathTrailColorR = MapTheme::kPathTrailR, pathTrailColorG = MapTheme::kPathTrailG,
                  pathTrailColorB = MapTheme::kPathTrailB, pathTrailColorA = MapTheme::kPathTrailA;
     float        pathTrailThickness = MapTheme::kPathTrailThickness;
+
+    bool         navRouteEnabled = true;
+    bool         navRouteShowInspect = true;
+    bool         navRouteShowRadar = true;
+    bool         navRouteShowWorldMap = true;
+    bool         navRouteShowLocalMap = true;
+    bool         navRouteShowMist = false;
+    bool         navRouteAvoidSwimming = true;
+    std::int32_t navRouteColorR = 255, navRouteColorG = 196, navRouteColorB = 72, navRouteColorA = 235;
+    float        navRouteThickness = 3.0f;
+    std::int32_t navRouteGlowR = 255, navRouteGlowG = 196, navRouteGlowB = 72, navRouteGlowA = 235;
+    std::int32_t navRouteChevronR = 255, navRouteChevronG = 255, navRouteChevronB = 142, navRouteChevronA = 235;
+    int          navRouteHazardCount = 20;
+    float        navRouteHazardSpacing = 250.0f;
     // Older points draw dimmer and smaller, ramped per dot across the complete
     // trail (oldest = origin, newest = head). Recording logic is untouched.
     bool         pathTrailFadeByAge = true;

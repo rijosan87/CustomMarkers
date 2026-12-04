@@ -1,4 +1,5 @@
 #include "LocalMapClickHook.h"
+#include "MapCompat.h"
 #include "MarkerManager.h"
 #include "MapMarkerRenderer.h"
 #include "LocalMapRenderer.h"
@@ -19,6 +20,8 @@
 namespace {
     std::uint64_t                              g_trampolineAddr = 0;
     std::unique_ptr<PLH::x64Detour>            g_detour;
+
+    bool g_leftPressOnPanel = false;
 
     using ScreenToWorldRay_t =
         bool(*)(RE::NiCamera*, int, int, RE::NiPoint3*, RE::NiPoint3*, float, float);
@@ -168,13 +171,17 @@ namespace {
             return REL::Relocation<func_t>(g_trampolineAddr)(a_handler, a_event);
         };
 
-        if (!a_handler || !a_event) return callOriginal();
+        if (!a_handler || !a_event || MapCompat::MapFeaturesOff()) return callOriginal();
 
-        // Only act on left-mouse press. idCode 0 = left button on kMouse device.
-        const bool isLeftMouseDown =
-            a_event->GetDevice() == RE::INPUT_DEVICE::kMouse &&
-            a_event->GetIDCode() == 0 &&
-            a_event->IsDown();
+        const bool isLeftMouse =
+            a_event->GetDevice() == RE::INPUT_DEVICE::kMouse && a_event->GetIDCode() == 0;
+        const bool isLeftMouseDown = isLeftMouse && a_event->IsDown();
+
+        if (isLeftMouse && !isLeftMouseDown && g_leftPressOnPanel) {
+            if (a_event->IsUp()) g_leftPressOnPanel = false;
+            a_event->userEvent = RE::BSFixedString("");
+            return true;
+        }
 
         if (!isLeftMouseDown) {
             const bool handled = callOriginal();
@@ -194,6 +201,7 @@ namespace {
         }
 
         if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) {
+            g_leftPressOnPanel = true;
             return true;
         }
 

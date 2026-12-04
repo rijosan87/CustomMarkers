@@ -1,6 +1,7 @@
 // Filters map markers by category without triggering full menu reloads.
 
 #include "MarkerFilterHook.h"
+#include "MapCompat.h"
 #include "DestinationMirror.h"
 
 #include <RE/Skyrim.h>
@@ -383,7 +384,7 @@ namespace {
     bool HookedIsMarkerVisible(MarkerEntry* a_entry, void* a_arr) {
         using func_t = bool(*)(MarkerEntry*, void*);
         const bool engineVisible = REL::Relocation<func_t>(g_trampolineAddr)(a_entry, a_arr);
-        if (!engineVisible || !a_entry) {
+        if (!engineVisible || !a_entry || MapCompat::MapFeaturesOff()) {
             return engineVisible;
         }
 #if CMM_FILTER_LEAK_DEBUG

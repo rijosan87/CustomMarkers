@@ -23,6 +23,7 @@
 #include "CompassHook.h"
 #include "HUDMarkerHook.h"
 #include "LocalMapRenderer.h"
+#include "VersionNotice.h"
 #include "LootBeamRenderer.h"
 #include "LootBeamBlacklist.h"
 #include "TCCItemStatus.h"
@@ -31,10 +32,11 @@
 #include "InputHook.h"
 // #include "LocalMapHudSpike.h"
 #include "Settings.h"
+#include "MapCompat.h"
 #include "PathTracker.h"
+#include "NavRoute.h"
 #include "SettingsMenu.h"
 #include "EntityMarkerSource.h"
-#include "RenderTargetUpscaler.h"
 #include "PartySheetState.h"
 #include "PartySheetStateAPI.h"
 
@@ -139,12 +141,9 @@ public:
     }
     const std::uint32_t code = KeycodeFromScancode(btn->GetIDCode(), btn->GetDevice());
 
-    // Marker list panel, world map only (default C; vanilla map has no C
-    // binding: L, J, E, F, M1, wheel).
     if (HotkeyMatches(code, settings->listPanelKey, settings->listPanelModifier)) {
       if (g_mapMenuOpen) {
-        logger::debug("List panel hotkey: toggling custom marker list panel");
-        MapMarkerRenderer::GetSingleton()->ToggleListPanel();
+        MapMarkerRenderer::GetSingleton()->TogglePanels();
       }
       return RE::BSEventNotifyControl::kContinue;
     }
@@ -200,8 +199,10 @@ namespace {
     std::atomic<std::uint64_t> g_cursorVisibleAfterHide{ 0 };
     std::atomic<bool> g_cursorCorrectionLogged{ false };
 
+    bool g_cursorHiddenForOurs = false;
+
     bool CustomMapCursorEligible() {
-        if (!g_mapMenuOpen.load() || IsMapFading()) {
+        if (!g_mapMenuOpen.load() || IsMapFading() || !MapCompat::OwnsMapCursor()) {
             return false;
         }
 
@@ -231,9 +232,17 @@ namespace {
                                 std::uint32_t a_currentTime) {
         g_cursorAdvanceMovie(a_menu, a_interval, a_currentTime);
 
-        if (!a_menu || !a_menu->uiMovie || !CustomMapCursorEligible()) {
+        if (!a_menu || !a_menu->uiMovie) {
             return;
         }
+        if (!CustomMapCursorEligible()) {
+            if (g_cursorHiddenForOurs && g_mapMenuOpen.load() && !IsMapFading()) {
+                a_menu->uiMovie->SetVisible(true);
+                g_cursorHiddenForOurs = false;
+            }
+            return;
+        }
+        g_cursorHiddenForOurs = true;
 
         ++g_cursorEligibleFrames;
         const bool visibleBefore = a_menu->uiMovie->GetVisible();
@@ -284,6 +293,7 @@ public:
         if (a_event->menuName == RE::MapMenu::MENU_NAME) {
             if (a_event->opening) {
                 g_mapMenuOpen = true;
+                LocalMapRenderer::OnMapOpened();
                 ResetCursorPersistenceStats();
                 logger::debug("MapMenu opened - waiting for CursorMenu to hide it");
                 ImGuiRenderer::LogInputEnvironment("map_open");
@@ -291,19 +301,22 @@ public:
                 // below will hide it once it arrives.
             } else {
                 g_mapMenuOpen = false;
+                LocalMapRenderer::OnMapClosed();
                 LogCursorPersistenceStats();
                 logger::debug("MapMenu closed - restoring vanilla cursor");
                 ImGuiRenderer::LogInputEnvironment("map_close");
                 SetCursorVisible(true);
+                g_cursorHiddenForOurs = false;
                 SettingsMenu::Hide();
             }
             return RE::BSEventNotifyControl::kContinue;
         }
 
         if (a_event->menuName == RE::CursorMenu::MENU_NAME && a_event->opening) {
-            if (g_mapMenuOpen) {
+            if (g_mapMenuOpen && !MapCompat::MapFeaturesOff()) {
                 logger::debug("CursorMenu opened while MapMenu is active - hiding it");
                 SetCursorVisible(false);
+                g_cursorHiddenForOurs = true;
             }
             return RE::BSEventNotifyControl::kContinue;
         }
@@ -350,7 +363,6 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
     TCCItemStatus::Init();
     PNGIIBridge::Init();
     LootBeamRenderer::GetSingleton()->InstallEventSink();
-    RenderTargetUpscaler::Apply();
     SettingsMenu::RegisterWithMenuFramework();
     break;
 
@@ -363,6 +375,7 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
     logger::info("kPostLoadGame message received");
     DestinationMirror::RequestReconcile();
     PNGIIBridge::RequestFill();
+    PNGIIBridge::ClearDoorCache();
     RimMarkerSource::Invalidate();
 
     if (auto input = RE::BSInputDeviceManager::GetSingleton()) {
@@ -374,12 +387,15 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
     LootBeamRenderer::GetSingleton()->ClearInspectedHolders();
     LootBeamRenderer::GetSingleton()->ClearFreshKillDelays();
     LootBeamRenderer::GetSingleton()->ClearActivationFade();
+    VersionNotice::OnGameLoaded();
     break;
 
   case SKSE::MessagingInterface::kNewGame:
     logger::info("kNewGame message received");
+    VersionNotice::OnGameLoaded();
     DestinationMirror::RequestReconcile();
     PNGIIBridge::RequestFill();
+    PNGIIBridge::ClearDoorCache();
     RimMarkerSource::Invalidate();
     QuestTracker::GetSingleton()->Reset();
     QuestTracker::GetSingleton()->ResetRadar();
@@ -457,6 +473,7 @@ static void RevertCallback(SKSE::SerializationInterface *serde) {
   QuestTracker::GetSingleton()->ResetRadar();
   MarkerManager::GetSingleton()->OnRevert(serde);
   PathTracker::GetSingleton()->OnRevert();
+  NavRoute::OnRevert();
   LootBeamRenderer::GetSingleton()->ClearLootedHolders();
   LootBeamRenderer::GetSingleton()->ClearInspectedHolders();
   LootBeamRenderer::GetSingleton()->ClearFreshKillDelays();
@@ -468,7 +485,7 @@ extern "C" DLLEXPORT bool SKSEPlugin_Load(const SKSE::LoadInterface *skse) {
   SKSE::Init(skse, {
       .log = false,
       .trampoline = true,
-      .trampolineSize = 14 * 3
+      .trampolineSize = 14 * 7
   });
 
   // Setup logging
@@ -528,6 +545,7 @@ extern "C" DLLEXPORT bool SKSEPlugin_Load(const SKSE::LoadInterface *skse) {
 
   PartySheetState::RegisterListener();
 
+  logger::info("Map mode {} at startup (0 Full, 1 Shared, 2 Off)", static_cast<int>(MapCompat::Mode()));
   PlaceMarkerHook::Install();
   MarkerClickHook::Install();
   LocalMapClickHook::Install();

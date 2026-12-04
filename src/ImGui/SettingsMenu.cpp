@@ -1,5 +1,6 @@
 // In-game ImGui settings configuration window.
 #include "SettingsMenu.h"
+#include "PNGIIBridge.h"
 #include "Settings.h"
 #include "MapDrawHelpers.h"  // MapDraw::ColorEdit4Hex (also pulls in MapTheme.h)
 #include "MapTheme.h"
@@ -122,12 +123,14 @@ namespace SettingsMenu {
         ImGui::TextColored(MapTheme::kDlgTitleText(), "%s", text);
     }
 
-    struct FlowItem { std::string label; bool* value; };
+    struct FlowItem { std::string label; bool* value; bool disabled = false; };
     static void CheckboxFlow(const FlowItem* items, int count) {
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
         const float right   = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
         for (int i = 0; i < count; ++i) {
+            ImGui::BeginDisabled(items[i].disabled);
             ImGui::Checkbox(items[i].label.c_str(), items[i].value);
+            ImGui::EndDisabled();
             if (i + 1 < count) {
                 const float glyph = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
                 const float nextW = glyph + ImGui::CalcTextSize(items[i + 1].label.c_str(), nullptr, true).x;
@@ -146,9 +149,9 @@ namespace SettingsMenu {
             { Tab::Hotkeys,      LocalizationManager::Get("Settings.TabHotkeys")      },
             { Tab::Appearance,   LocalizationManager::Get("Settings.TabAppearance")   },
             { Tab::Map,          LocalizationManager::Get("Settings.TabMap")          },
-            { Tab::PathTracking, LocalizationManager::Get("Settings.TabPathTracking") },
+            { Tab::PathTracking, LocalizationManager::Get("Settings.TabRouteTracking") },
             { Tab::RadarInspect, LocalizationManager::Get("Settings.TabRadarInspect") },
-            { Tab::Beacons,      LocalizationManager::Get("Settings.TabBeacons")      },
+            { Tab::Beacons,      LocalizationManager::Get("Settings.TabBeamsBeacons") },
         };
         constexpr int kPerRow = 3;
 
@@ -293,6 +296,23 @@ namespace SettingsMenu {
     static void PanelGeneral(Settings* settings) {
         if (!settings) return;
 
+        {
+            const std::string modeFull   = LocalizationManager::Get("Settings.MapModeFull");
+            const std::string modeShared = LocalizationManager::Get("Settings.MapModeShared");
+            const std::string modeOff    = LocalizationManager::Get("Settings.MapModeOff");
+            const char* mapModes[] = { modeFull.c_str(), modeShared.c_str(), modeOff.c_str() };
+            ImGui::Combo(LocalizationManager::Get("Settings.MapMode").c_str(), &settings->mapMode, mapModes, IM_ARRAYSIZE(mapModes));
+            static const char* const kModeDescKeys[] = {
+                "Settings.MapModeFullDesc", "Settings.MapModeSharedDesc", "Settings.MapModeOffDesc" };
+            const int descIndex = std::clamp(settings->mapMode, 0, 2);
+            ImGui::BeginDisabled(true);
+            ImGui::TextWrapped("%s", LocalizationManager::Get(kModeDescKeys[descIndex]).c_str());
+            ImGui::EndDisabled();
+        }
+        const bool mapOff = settings->mapMode == 2;
+        ImGui::Spacing();
+        ImGui::Separator();
+
         SectionLabel(LocalizationManager::Get("Settings.TabBeacons").c_str());
         {
             const FlowItem items[] = {
@@ -331,11 +351,25 @@ namespace SettingsMenu {
         {
             const FlowItem items[] = {
                 { LocalizationManager::Get("Settings.EnablePathTracking"),             &settings->enablePathTracking },
-                { LocalizationManager::Get("Settings.ShowOnLocalMap") + "##gen",       &settings->pathTrailVisible },
-                { LocalizationManager::Get("Settings.ShowOnGlanceRadar") + "##gen",    &settings->navGlanceShowTrail },
-                { LocalizationManager::Get("Settings.ShowOnInspectOverlay") + "##gen", &settings->navInspectShowTrail },
+                { LocalizationManager::Get("Settings.ShowOnLocalMap") + "##gen",       &settings->pathTrailVisible, mapOff || !settings->enablePathTracking },
+                { LocalizationManager::Get("Settings.ShowOnGlanceRadar") + "##gen",    &settings->navGlanceShowTrail, !settings->enablePathTracking },
+                { LocalizationManager::Get("Settings.ShowOnInspectOverlay") + "##gen", &settings->navInspectShowTrail, !settings->enablePathTracking },
             };
             CheckboxFlow(items, 4);
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+
+        SectionLabel(LocalizationManager::Get("Settings.DestinationRouteHeader").c_str());
+        {
+            const FlowItem items[] = {
+                { LocalizationManager::Get("Settings.EnableDestinationRoute"),           &settings->navRouteEnabled },
+                { LocalizationManager::Get("Settings.ShowOnInspectOverlay") + "##route", &settings->navRouteShowInspect },
+                { LocalizationManager::Get("Settings.ShowOnGlanceRadar") + "##route",    &settings->navRouteShowRadar },
+                { LocalizationManager::Get("Settings.ShowOnWorldMap") + "##route",       &settings->navRouteShowWorldMap, mapOff },
+                { LocalizationManager::Get("Settings.ShowOnLocalMap") + "##route",       &settings->navRouteShowLocalMap, mapOff },
+            };
+            CheckboxFlow(items, 5);
         }
         ImGui::Spacing();
         ImGui::Separator();
@@ -343,11 +377,13 @@ namespace SettingsMenu {
         SectionLabel(LocalizationManager::Get("Settings.TabMap").c_str());
         {
             const FlowItem items[] = {
-                { LocalizationManager::Get("Settings.EnableBadges"),     &settings->enableBadges },
-                { LocalizationManager::Get("Settings.ShowLegend"),       &settings->showFilterPanel },
-                { LocalizationManager::Get("Settings.ShowMarkerImages"), &settings->markerImageEnabled },
+                { LocalizationManager::Get("Settings.EnableBadges"),     &settings->enableBadges,       mapOff },
+                { LocalizationManager::Get("Settings.ShowLegend"),       &settings->showFilterPanel,    mapOff },
+                { LocalizationManager::Get("Settings.ShowMarkerImages"), &settings->markerImageEnabled, mapOff },
+                { LocalizationManager::Get("Settings.ShowListPanel"),    &settings->listPanelEnabled,   mapOff },
+                { LocalizationManager::Get("Settings.ShowLocalMapLegend"), &settings->localLegendShown, mapOff },
             };
-            CheckboxFlow(items, 3);
+            CheckboxFlow(items, 5);
         }
     }
 
@@ -614,6 +650,19 @@ namespace SettingsMenu {
             PanelMarkerImages(settings);
             ImGui::Unindent();
         }
+
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.LocalMapLookHeader").c_str())) {
+            ImGui::Indent();
+            ImGui::Checkbox((LocalizationManager::Get("Settings.LookSharpFraming") + "##look").c_str(), &settings->navLookSharpFraming);
+            ImGui::BeginDisabled(!settings->navLookSharpFraming);
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.LookFramingStrength") + "##look").c_str(), &settings->navLookFramingStrength, 0.0f, 1.0f, "%.2f");
+            ImGui::EndDisabled();
+            ImGui::Checkbox((LocalizationManager::Get("Settings.LookFloorSlice") + "##look").c_str(), &settings->navFloorSlice);
+            ImGui::BeginDisabled(!settings->navFloorSlice);
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.LookFloorSliceHeight") + "##look").c_str(), &settings->navFloorSliceAboveUnits, 100.0f, 2000.0f, "%.0f");
+            ImGui::EndDisabled();
+            ImGui::Unindent();
+        }
     }
 
     static void PanelStatCard(Settings* settings) {
@@ -663,6 +712,8 @@ namespace SettingsMenu {
     }
 
     static void PanelPathTracking(Settings* settings) {
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.TabPathTracking").c_str())) {
+            ImGui::Indent();
         SectionLabel(LocalizationManager::Get("Settings.SectionTrail").c_str());
         // RGBA: alpha lives in the color itself (picker's alpha bar) rather
         // than a separate slider.
@@ -683,6 +734,26 @@ namespace SettingsMenu {
         ImGui::Checkbox(LocalizationManager::Get("Settings.EnablePulse").c_str(), &settings->pathPulseEnabled);
         MapDraw::ColorEdit3Hex(LocalizationManager::Get("Settings.PulseColor").c_str(), settings->pathPulseColorR, settings->pathPulseColorG,
                                settings->pathPulseColorB);
+            ImGui::Unindent();
+        }
+
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.DestinationRouteHeader").c_str())) {
+            ImGui::Indent();
+            ImGui::BeginDisabled(!settings->navRouteEnabled);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.AvoidSwimming").c_str(), &settings->navRouteAvoidSwimming);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowGroundMist").c_str(), &settings->navRouteShowMist);
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.RouteColor").c_str(), settings->navRouteColorR,
+                                   settings->navRouteColorG, settings->navRouteColorB, settings->navRouteColorA);
+            ImGui::SliderFloat(LocalizationManager::Get("Settings.RouteThickness").c_str(), &settings->navRouteThickness, 1.0f, 8.0f, "%.1f");
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.RouteGlowColor").c_str(), settings->navRouteGlowR,
+                                   settings->navRouteGlowG, settings->navRouteGlowB, settings->navRouteGlowA);
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.RouteChevronColor").c_str(), settings->navRouteChevronR,
+                                   settings->navRouteChevronG, settings->navRouteChevronB, settings->navRouteChevronA);
+            ImGui::SliderInt(LocalizationManager::Get("Settings.MistPieces").c_str(), &settings->navRouteHazardCount, 1, 40);
+            ImGui::SliderFloat(LocalizationManager::Get("Settings.MistSpacing").c_str(), &settings->navRouteHazardSpacing, 100.0f, 1000.0f, "%.0f");
+            ImGui::EndDisabled();
+            ImGui::Unindent();
+        }
     }
 
     static void PanelRadarInspect(Settings* settings) {
@@ -715,6 +786,9 @@ namespace SettingsMenu {
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.SectionRimMarkers").c_str())) {
             ImGui::Indent();
             ImGui::Checkbox(LocalizationManager::Get("Settings.ShowRimMarkers").c_str(), &settings->navRimMarkersEnabled);
+            ImGui::BeginDisabled(!PNGIIBridge::HasDoorDestinations());
+            ImGui::Checkbox(LocalizationManager::Get("Settings.DoorDestinationIcons").c_str(), &settings->navDoorDestinationIcons);
+            ImGui::EndDisabled();
             ImGui::BeginDisabled(!settings->navRimMarkersEnabled);
             ImGui::Checkbox(LocalizationManager::Get("Settings.HideMapMarkersInCombat").c_str(), &settings->navRimMarkersHideInCombat);
             ImGui::Checkbox(LocalizationManager::Get("Settings.RimShowUndiscovered").c_str(), &settings->navRimShowUndiscovered);
@@ -847,12 +921,17 @@ namespace SettingsMenu {
             ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##glance").c_str(), &settings->navGlancePinSize, 6, 24);
             ImGui::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##glance").c_str(), &settings->navGlanceActorDotSize, 2, 16);
             ImGui::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##glance").c_str(), &settings->navGlanceEntityIconSize, 12, 48);
+            ImGui::BeginDisabled(!settings->navDoorDestinationIcons);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.DoorIconSize") + "##glance").c_str(), &settings->navGlanceDoorIconSize, 6, 48);
+            ImGui::EndDisabled();
 
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionLabel").c_str());
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceShowLabel").c_str(), &settings->navGlanceShowLabel);
             // The label gates on GlanceShowLabel in MinimapRenderer, so these follow it.
             ImGui::BeginDisabled(!settings->navGlanceShowLabel);
             ImGui::SliderFloat(LocalizationManager::Get("Settings.GlanceLabelScale").c_str(), &settings->navGlanceLabelScale, 0.5f, 3.0f, "%.2f");
+            MapDraw::ColorEdit3Hex(LocalizationManager::Get("Settings.GlanceLabelColor").c_str(), settings->navGlanceLabelColorR,
+                                   settings->navGlanceLabelColorG, settings->navGlanceLabelColorB);
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceLabelShowDistance").c_str(), &settings->navGlanceLabelShowDistance);
             ImGui::SameLine();
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceLabelShowIcon").c_str(), &settings->navGlanceLabelShowIcon);
@@ -930,9 +1009,13 @@ namespace SettingsMenu {
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.InspectModeHeader").c_str())) {
             ImGui::Indent();
             ImGui::SliderInt((LocalizationManager::Get("Settings.SizePercent") + "##inspect").c_str(), &settings->navInspectSizePct, 50, 100);
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.InspectOpacity") + "##inspect").c_str(), &settings->navInspectOpacity, 0.2f, 1.0f, "%.2f");
             ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##inspect").c_str(), &settings->navInspectPinSize, 12, 48);
             ImGui::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##inspect").c_str(), &settings->navInspectActorDotSize, 3, 24);
             ImGui::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##inspect").c_str(), &settings->navInspectEntityIconSize, 10, 80);
+            ImGui::BeginDisabled(!settings->navDoorDestinationIcons);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.DoorIconSize") + "##inspect").c_str(), &settings->navInspectDoorIconSize, 12, 80);
+            ImGui::EndDisabled();
             // Radar-mode frustum width, world units. Only affects Inspect's
             // player-centred Radar framing, not the full-cell Cell mode.
             ImGui::SliderFloat((LocalizationManager::Get("Settings.ZoomMapRadarMode") + "##inspect").c_str(), &settings->navInspectRadarRangeUnits, 1000.0f, 8000.0f, "%.0f");

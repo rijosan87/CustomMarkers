@@ -20,6 +20,8 @@ namespace HoverImageRenderer {
 
     bool IsLocalMarkerHovered();
 
+    bool IsWithinLocalHoverRange(std::int32_t a_idx);
+
     void OpenLocalContextMenu();
 
     RE::FormID GetHoveredFormID();

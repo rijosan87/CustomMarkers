@@ -21,6 +21,11 @@ namespace {
 
     std::uintptr_t HookedSetDestination(void* a_player, RE::NiPoint3* a_pos,
                                         RE::TESWorldSpace* a_worldspace) {
+        if (MapCompat::MapFeaturesOff()) {
+            using func_t = std::uintptr_t(*)(void*, RE::NiPoint3*, RE::TESWorldSpace*);
+            g_suppressNextPlacement = false;
+            return REL::Relocation<func_t>(g_trampolineAddr)(a_player, a_pos, a_worldspace);
+        }
         // Consume the one-shot suppression before checking placement authority.
         if (g_suppressNextPlacement) {
             g_suppressNextPlacement = false;

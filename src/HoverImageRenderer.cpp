@@ -1,3 +1,4 @@
+#include "NavRoute.h"
 #include "HoverImageRenderer.h"
 
 #include <atomic>
@@ -705,7 +706,14 @@ namespace {
                             if (ConvertToMapWorldspace(pws, pp)) {
                                 const float dx = pp.x - a_out.position.x;
                                 const float dy = pp.y - a_out.position.y;
-                                a_out.distanceText = FormatDistance(std::sqrt(dx * dx + dy * dy), Settings::GetSingleton()->statCardDistanceUnits);
+                                float units = std::sqrt(dx * dx + dy * dy);
+                                bool estimate = false;
+                                const bool sameFrame = pp.GetDistance(pc->GetPosition()) < 1.0f;
+                                if (sameFrame && !NavRoute::GetWalkingDistance(a_out.position, units, estimate)) {
+                                    units = std::sqrt(dx * dx + dy * dy);
+                                }
+                                a_out.distanceText = (estimate ? "~" : "") +
+                                                     FormatDistance(units, Settings::GetSingleton()->statCardDistanceUnits);
                             }
                         }
                     }
@@ -881,7 +889,7 @@ void HoverImageRenderer::SampleCardState(RE::MapMenu* a_menu) {
     ReadMemberNum(holder, "_yscale", yScale);
     ReadMemberNum(holder, "_alpha",  alpha);
 
-    const bool hideVanillaCard = IsWorldMapShowing();
+    const bool hideVanillaCard = IsWorldMapShowing() && MapCompat::OwnsHoverCard();
     if (hideVanillaCard) {
         RE::GFxValue vis;
         vis.SetBoolean(false);
@@ -1117,7 +1125,8 @@ void HoverImageRenderer::Draw() {
         std::size_t rowCount = 0;
         bool actionRan = false;
 
-        ImGui::TextColored(MapTheme::kPopupHeaderText(), "%s", cs.name.c_str());
+        const std::string menuTitle = MapDraw::TruncateToWidth(ImGui::GetFont(), ImGui::GetFontSize(), cs.name, UIScale::Px(300.0f));
+        ImGui::TextColored(MapTheme::kPopupHeaderText(), "%s", menuTitle.c_str());
         ImGui::Separator();
 
         if (cs.hasPosition) {
@@ -1253,7 +1262,7 @@ void HoverImageRenderer::Draw() {
 
     auto* dl = ImGui::GetForegroundDrawList();
 
-    if (!s.hasPosition) {
+    if (!s.hasPosition || !MapCompat::OwnsHoverCard()) {
         return;
     }
 
@@ -1441,12 +1450,14 @@ void HoverImageRenderer::Draw() {
     };
     ImFont* nameFont = headingFont ? headingFont : measureFont;
 
-    const ImVec2 nameSz = nameFont->CalcTextSizeA(nameFS, FLT_MAX, 0.0f, s.name.c_str());
-
     const ImVec2 subSz  = subtitle.empty() ? ImVec2{0,0} : measure(subtitle.c_str(), rowFS);
     const ImVec2 distSz = distance.empty() ? ImVec2{0,0} : measure(distance.c_str(), rowFS);
     const bool hasSubLine = !subtitle.empty() || !distance.empty();
     const float subLineW  = subSz.x + distSz.x + ((!subtitle.empty() && !distance.empty()) ? kLabelGap * 2.0f : 0.0f);
+
+    const float nameMaxW = (std::max)({ kMaxTextW, subLineW, imgMinPanelW - kPadX * 2.0f });
+    const std::string shownName = MapDraw::TruncateToWidth(nameFont, nameFS, s.name, nameMaxW);
+    const ImVec2 nameSz = nameFont->CalcTextSizeA(nameFS, FLT_MAX, 0.0f, shownName.c_str());
     const float lineH     = measure("Ag", rowFS).y;
     const float headerH   = nameSz.y + (hasSubLine ? kRowGap + lineH : 0.0f);
 
@@ -1575,9 +1586,8 @@ void HoverImageRenderer::Draw() {
         const float tailBottom = (std::min)(imgBottom + 32.0f * geometryScale, pMax.y);
         dl->AddRectFilledMultiColor({ px, imgBottom }, { px + panelW, tailBottom }, bgSolid, bgSolid, bgClear, bgClear);
     }
-        // Was a single hard 1px offset copy; now the shared spread shadow so the
-        // card header matches the list panel and Legend headings.
-        MapDraw::DrawTextShadowed(dl, nameFont, nameFS, { tx, cy }, colName, s.name.c_str());
+
+    MapDraw::DrawTextShadowed(dl, nameFont, nameFS, { tx, cy }, colName, shownName.c_str());
         cy += nameSz.y;
 
     if (hasSubLine) {
@@ -1688,6 +1698,58 @@ namespace {
 
 bool HoverImageRenderer::IsLocalMarkerHovered() {
     return GetLocalHoveredIndex() >= 0;
+}
+
+bool HoverImageRenderer::IsWithinLocalHoverRange(std::int32_t a_idx) {
+    const auto* settings = Settings::GetSingleton();
+    if (a_idx < 0 || settings->markerHoverRange <= 0 || MapCompat::MapFeaturesOff()) return true;
+
+    auto* ui = RE::UI::GetSingleton();
+    if (!ui || !ui->IsMenuOpen(RE::MapMenu::MENU_NAME)) return true;
+    auto mapMenu = ui->GetMenu<RE::MapMenu>();
+    if (!mapMenu) return true;
+    const auto lmBase = reinterpret_cast<std::uintptr_t>(mapMenu.get()) + kLocalMapBaseOffset;
+    if (*reinterpret_cast<const std::uint8_t*>(lmBase + kLocalMapModeOffset) != 1) return true;
+
+    auto* arr = *reinterpret_cast<LocalMarkerEntry* const*>(lmBase + kLocalMarkerArrayOffset);
+    const auto count = *reinterpret_cast<const std::uint32_t*>(lmBase + kLocalMarkerCountOffset);
+    if (!arr || static_cast<std::uint32_t>(a_idx) >= count) return true;
+    RE::NiPointer<RE::TESObjectREFR> refr;
+    if (arr[a_idx].handle == 0 || !RE::LookupReferenceByHandle(arr[a_idx].handle, refr) || !refr) return true;
+
+    auto* camera = *reinterpret_cast<RE::NiCamera**>(lmBase + 0x302A0 + 0x58);
+    auto* cursor = RE::MenuCursor::GetSingleton();
+    if (!camera || !cursor || cursor->screenWidthY <= 0.0f) return true;
+
+    auto& camData  = camera->GetRuntimeData();
+    auto& camData2 = camera->GetRuntimeData2();
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, refr->GetPosition(),
+                                          sx, sy, sz, 1e-5f) ||
+        !MapDraw::ProjectionDepthValid(sz)) {
+        return true;
+    }
+
+    const float vpL = *reinterpret_cast<const float*>(lmBase + 0x30);
+    const float vpT = *reinterpret_cast<const float*>(lmBase + 0x34);
+    const float vpR = *reinterpret_cast<const float*>(lmBase + 0x38);
+    const float vpB = *reinterpret_cast<const float*>(lmBase + 0x3C);
+    const float markerX = vpL + sx * (vpR - vpL);
+    const float markerY = vpT + (1.0f - sy) * (vpB - vpT);
+    const float dx = (markerX - cursor->cursorPosX) / cursor->screenWidthY;
+    const float dy = (markerY - cursor->cursorPosY) / cursor->screenWidthY;
+    const float distance1080 = std::sqrt(dx * dx + dy * dy) * 1080.0f;
+    const bool  within = distance1080 <= static_cast<float>(settings->markerHoverRange);
+
+    static bool s_lastWithin = true;
+    if (within != s_lastWithin) {
+        s_lastWithin = within;
+        if (settings->cursorVerboseLog) {
+            logger::info("LocalHoverRange: idx={} {} | distance1080={:.1f} range={}",
+                         a_idx, within ? "in range" : "capped", distance1080, settings->markerHoverRange);
+        }
+    }
+    return within;
 }
 
 void HoverImageRenderer::OpenLocalContextMenu() {

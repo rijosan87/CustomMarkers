@@ -44,18 +44,6 @@ namespace RimMarkerSource {
         std::mutex g_mutex;
         std::shared_ptr<const Snapshot> g_published;
 
-        RE::NiPoint2 RootOffset(RE::TESWorldSpace* a_world) {
-            constexpr int kMaxHops = 8;
-            RE::NiPoint2 off{ 0.0f, 0.0f };
-            auto* w = a_world;
-            for (int hop = 0; w && w->parentWorld && hop < kMaxHops; ++hop) {
-                off.x += w->worldMapOffsetData.mapOffsetX;
-                off.y += w->worldMapOffsetData.mapOffsetY;
-                w = w->parentWorld;
-            }
-            return off;
-        }
-
         void BuildCatalog(RE::TESWorldSpace* a_root) {
             const auto t0 = std::chrono::steady_clock::now();
             g_catalog.clear();
@@ -225,4 +213,16 @@ namespace RimMarkerSource {
     void Invalidate() {
         g_catalogDirty.store(true);
     }
+}
+
+RE::NiPoint2 RimMarkerSource::RootOffset(RE::TESWorldSpace* a_world) {
+    constexpr int kMaxHops = 8;
+    RE::NiPoint2 off{ 0.0f, 0.0f };
+    auto* w = a_world;
+    for (int hop = 0; w && w->parentWorld && hop < kMaxHops; ++hop) {
+        off.x += w->worldMapOffsetData.mapOffsetX;
+        off.y += w->worldMapOffsetData.mapOffsetY;
+        w = w->parentWorld;
+    }
+    return off;
 }

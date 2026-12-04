@@ -1,5 +1,6 @@
 #include "MapLookRemapHook.h"
 #include "ImGui/Renderer.h"
+#include "MapCompat.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -57,6 +58,9 @@ namespace {
     }
 
     bool HookedCanProcess(RE::MapLookHandler* a_this, RE::InputEvent* a_event) {
+        if (!MapCompat::RemapsMapLook() && !g_tilting) {
+            return reinterpret_cast<CanProcessFn>(g_canProcessTramp)(a_this, a_event);
+        }
         std::uint32_t idCode = 0;
         if (IsMouseButton(a_event, idCode)) {
             if (idCode == kRightMouse) {
@@ -73,6 +77,9 @@ namespace {
     }
 
     bool HookedProcessButton(RE::MapLookHandler* a_this, RE::ButtonEvent* a_event) {
+        if (!MapCompat::RemapsMapLook() && !g_tilting) {
+            return reinterpret_cast<ProcessButtonFn>(g_processButtonTramp)(a_this, a_event);
+        }
         std::uint32_t idCode = 0;
         if (IsMouseButton(a_event, idCode)) {
             if (idCode == kRightMouse) {

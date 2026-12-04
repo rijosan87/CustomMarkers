@@ -1,3 +1,25 @@
+# Version 1.3.8
+
+## Features
+
+- **Destination Route:** A walking route to your destination on Inspect mode and the world map, with ground mist along the way.
+- **Door Destination Icons:** Load doors on the Mini Radar and Inspect can show the PNG Icon Injector icon for where they lead. Off by default.
+- **Mini Radar:** New Label Color setting, a banner-style label, and label icons in their PNG Icon Injector color.
+- **Mini Radar:** Facing a nearby load door names where it leads on the radar label, with its door icon.
+- **Local Map Look:** Sharp Framing (with strength slider) and Floor Slice for the Mini Radar and Inspect. Map look and full screen moved to Local Map Enhanced.
+- **Mini Radar and stat card:** Long quest names wrap onto several lines instead of running across the screen.
+- **Local Map Entities and Legend:** The game local map shows actors, loot, containers, corpses and ingredients with name cards on hover, plus a movable Legend to show or hide each type, with its own Show Local Map Legend setting.
+- **Collapse Map Panels key:** C now collapses or expands the List panel and Legend together on the world map, and the Legend on the local map. Both Legends show the key on their chevron.
+- **About page and install notice:** New About page in the mod menu, and a one-time message when a new version is installed.
+- **Map Takeover:** New General setting for use with other map mods like Detailed MiniMap. Full, Shared (vanilla card and controls, Shift+Right-click for marker menus) or Off. Applies at once.
+
+## Fixes
+
+- **Inspect:** Radar view scrolls smoothly as you walk instead of jumping on each map refresh.
+- **Mini Radar and Inspect:** Smooth map fade-in now also works alongside mods that change the local map's color format.
+- **Destination:** No longer clears early when you pass right above or below the destination, such as on stairs.
+- **Hotkeys:** Inspect, Mini Radar and Loot Beam keys no longer block the same key in menus or on the map.
+
 # Version 1.3.7
 
 ## Features

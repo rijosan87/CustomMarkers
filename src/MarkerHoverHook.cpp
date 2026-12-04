@@ -1,4 +1,5 @@
 #include "MarkerHoverHook.h"
+#include "MapCompat.h"
 #include "MapMarkerRenderer.h"
 #include "MarkerManager.h"
 #include "InputHook.h"
@@ -135,6 +136,10 @@ namespace {
 
     void HookedFxDelegateInvoke(void* a_movie, const char* a_methodName,
                                 void* a_args, std::uint64_t a_reserved) {
+        if (MapCompat::MapFeaturesOff()) {
+            reinterpret_cast<FxDelegateInvokeFn>(g_fxInvokeTrampoline)(a_movie, a_methodName, a_args, a_reserved);
+            return;
+        }
         const bool isOurMethod = (a_methodName == g_setSelectedMarkerLiteral);
 
         if (isOurMethod && a_args) {
@@ -181,6 +186,10 @@ namespace {
     }
 
     void HookedOnMouseDown(RE::MapMenu* a_menu) {
+        if (MapCompat::MapFeaturesOff()) {
+            reinterpret_cast<OnMouseDownFn>(g_onMouseDownTrampoline)(a_menu);
+            return;
+        }
         if (auto* ui = RE::UI::GetSingleton(); ui &&
             ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME)) {
             reinterpret_cast<OnMouseDownFn>(g_onMouseDownTrampoline)(a_menu);
@@ -269,6 +278,13 @@ namespace {
     }
 
     void HookedUpdateHoveredMarker(RE::MapMenu* a_menu) {
+        if (MapCompat::MapFeaturesOff()) {
+            reinterpret_cast<UpdateHoveredMarkerFn>(g_trampolineAddr)(a_menu);
+            if (a_menu && DestinationMirror::IsApplied()) {
+                UnpinVanillaDestinationFlag(a_menu);
+            }
+            return;
+        }
         if (a_menu) UpdateCameraMotion(a_menu);
         UpdateCursorSweep();
         // Menu just closed: seed the hovered slot so vanilla sends a fresh

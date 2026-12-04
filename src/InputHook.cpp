@@ -145,6 +145,7 @@ namespace {
         const bool isMapOpen = RE::UI::GetSingleton() &&
             RE::UI::GetSingleton()->IsMenuOpen(RE::MapMenu::MENU_NAME);
         const bool blockKeys       = wantText || dialogOpen || settingsOpen;
+        const bool hudKeysBlocked  = MenuUtils::IsBlockingMenuOpen();
 
         std::uint32_t wheelUpTicks = 0;
         std::uint32_t wheelDownTicks = 0;
@@ -490,7 +491,7 @@ namespace {
                         if (btn->IsUp()) {
                             s_inspectToggleLatch.active = false;
                         }
-                    } else if (!controllerInspectHandled && !s_inspectToggleLatch.active && btn->IsDown() &&
+                    } else if (!controllerInspectHandled && !s_inspectToggleLatch.active && btn->IsDown() && !hudKeysBlocked &&
                                settings->navInspectActivation == 1 &&
                                HotkeyMatches(code, settings->navInspectKey,
                                              settings->navInspectModifier)) {
@@ -509,7 +510,7 @@ namespace {
                         if (btn->IsUp()) {
                             s_glanceToggleLatch.active = false;
                         }
-                    } else if (!controllerInspectHandled && !s_glanceToggleLatch.active && btn->IsDown() &&
+                    } else if (!controllerInspectHandled && !s_glanceToggleLatch.active && btn->IsDown() && !hudKeysBlocked &&
                                HotkeyMatches(code, settings->navGlanceToggleKey,
                                              settings->navGlanceToggleModifier)) {
                         MinimapRenderer::ToggleGlanceVisible();
@@ -528,7 +529,7 @@ namespace {
                         if (btn->IsUp()) {
                             s_lootBeamToggleLatch.active = false;
                         }
-                    } else if (!controllerInspectHandled && !s_lootBeamToggleLatch.active && btn->IsDown() &&
+                    } else if (!controllerInspectHandled && !s_lootBeamToggleLatch.active && btn->IsDown() && !hudKeysBlocked &&
                                HotkeyMatches(code, settings->lootBeamToggleKey,
                                              settings->lootBeamToggleModifier)) {
                         LootBeamRenderer::ToggleVisible();
@@ -724,11 +725,15 @@ namespace {
                                 const std::uint32_t customPinId = worldPinId != 0 ? worldPinId : localPinId;
                                 const bool overPanel = ImGui::GetIO().WantCaptureMouse ||
                                                        MapMarkerRenderer::GetSingleton()->CursorOverPanel();
+                                const bool sharedMode = MapCompat::Mode() == MapCompat::MapMode::Shared;
+                                const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                                const bool opensOurMenus = !sharedMode || shiftHeld;
 
                                 if (dialogOpen || SettingsMenu::IsVisible()) {
                                     swallowRightClick = true;
                                 } else if (overPanel) {
                                     swallowRightClick = true;
+                                } else if (!opensOurMenus) {
                                 } else if (overVanilla) {
                                     swallowRightClick = true;
                                     HoverImageRenderer::OpenContextMenu();
@@ -765,6 +770,9 @@ namespace {
                                     const float delta = (idCode == 8) ? 1.0f : -1.0f;
                                     ImGui::GetIO().AddMouseWheelEvent(0.0f, delta);
                                 }
+                                consume = true;
+                            } else if (!isMapOpen && MinimapRenderer::IsInspectShown()) {
+                                if (btn->IsDown()) MinimapRenderer::RequestInspectZoom(idCode == 8 ? -1 : 1);
                                 consume = true;
                             }
                         }

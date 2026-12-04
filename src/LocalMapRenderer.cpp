@@ -2,6 +2,9 @@
 #include "LocalMapRenderer.h"
 #include "MapDrawHelpers.h"
 #include "MarkerManager.h"
+#include "NavRoute.h"
+#include "CompassHook.h"
+#include "RimMarkerSource.h"
 #include "MapMarkerRenderer.h"  // IsMapFading()
 #include "TextureManager.h"
 #include "PathTracker.h"
@@ -11,12 +14,19 @@
 #include "MenuUtils.h"
 #include "UISound.h"
 #include "UIScale.h"
+#include "LocalMapLegend.h"
+#include "EntityMarkerSource.h"
+#include "ActorMarkerSource.h"
+#include "HoverImageRenderer.h"
+#include "NavPerf.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
 #include <imgui.h>
 
 #include <polyhook2/Detour/x64Detour.hpp>
+
+#include <array>
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +39,7 @@ namespace {
     constexpr std::uintptr_t kLocalMapCameraOffset    = 0x302A0;
     constexpr std::uintptr_t kNiCameraSubOffset       = 0x58;       // within LocalMapCamera
     constexpr std::uintptr_t kModeByteOffset          = 0x303FC;    // within LocalMapMenu
+    constexpr std::uintptr_t kHoveredIdxOffset        = 0x303F8;
     constexpr REL::RelocationID kRefreshMarkersID{ 52090, 52980 };
 
     // Cached projected markers. Written by the RefreshMarkers pre-hook,
@@ -104,19 +115,103 @@ namespace {
         return lmBase;
     }
 
+    constexpr float kLocalMapExteriorWalkUnits = 8192.0f;
+
+    struct EntityScan {
+        std::vector<EntityMarkerSource::EntityMarker> entities;
+        std::vector<ActorMarkerSource::ActorMarker>   actors;
+    };
+
+    struct CachedEntity {
+        float nx, ny;
+        RE::FormID formID;
+        bool isActor;
+        EntityMarkerSource::Category    category;
+        EntityMarkerSource::SubCategory subCategory;
+        ActorMarkerSource::ActorMarker::Allegiance allegiance;
+        bool engaged;
+    };
+
+    std::atomic<bool>          g_scanPending{ false };
+    EntityScan                 g_scan;
+    std::mutex                 g_entityMutex;
+    std::vector<CachedEntity>  g_entityCache;
+
+    bool LocalLegendFilter(EntityMarkerSource::Category a_cat, EntityMarkerSource::SubCategory a_sub,
+                           RE::TESObjectREFR&) {
+        return Settings::GetSingleton()->LocalLegendShows(a_cat, a_sub);
+    }
+
+    void ScanEntities() {
+        g_scan = {};
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* cell = player ? player->GetParentCell() : nullptr;
+        if (!cell) return;
+
+        const auto* s = Settings::GetSingleton();
+        const auto playerPos = player->GetPosition();
+        if (cell->IsInteriorCell()) {
+            g_scan.entities = EntityMarkerSource::Collect(cell, playerPos, EntityMarkerSource::kEntityRevealRadius,
+                                                          s->navEntityRequireLOS, &LocalLegendFilter);
+            g_scan.actors = ActorMarkerSource::Collect(cell, playerPos);
+        } else {
+            g_scan.entities = EntityMarkerSource::Collect(player, kLocalMapExteriorWalkUnits, playerPos,
+                                                          EntityMarkerSource::kEntityRevealRadius,
+                                                          s->navEntityRequireLOS, &LocalLegendFilter);
+            g_scan.actors = ActorMarkerSource::Collect(player, kLocalMapExteriorWalkUnits, playerPos);
+        }
+        if (s->minimapSnapshotLog) {
+            logger::info("[LocalMapEntities] scan | entities={} actors={} interior={}",
+                         g_scan.entities.size(), g_scan.actors.size(), cell->IsInteriorCell());
+        }
+    }
+
+    void ClearEntityCache() {
+        std::lock_guard<std::mutex> lock(g_entityMutex);
+        g_entityCache.clear();
+    }
+
+    void ProjectEntities(RE::NiCamera* a_cam) {
+        auto& camData  = a_cam->GetRuntimeData();
+        auto& camData2 = a_cam->GetRuntimeData2();
+        std::vector<CachedEntity> next;
+        next.reserve(g_scan.entities.size() + g_scan.actors.size());
+        for (const auto& e : g_scan.entities) {
+            if (!e.discovered) continue;
+            float sx, sy, sz;
+            if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, e.position, sx, sy, sz, 1e-5f) ||
+                !MapDraw::ProjectionDepthValid(sz)) continue;
+            next.push_back({ sx, 1.0f - sy, e.formID, false, e.category, e.subCategory, {}, false });
+        }
+        for (const auto& a : g_scan.actors) {
+            float sx, sy, sz;
+            if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, a.position, sx, sy, sz, 1e-5f) ||
+                !MapDraw::ProjectionDepthValid(sz)) continue;
+            next.push_back({ sx, 1.0f - sy, a.formID, true, {}, {}, a.allegiance, a.engaged });
+        }
+        std::lock_guard<std::mutex> lock(g_entityMutex);
+        g_entityCache = std::move(next);
+    }
+
     void RefreshProjections() {
         const auto lmBase = GetActiveLocalMapBase();
         if (!lmBase) {
+            {
             std::lock_guard<std::mutex> lock(g_cacheMutex);
             g_cache.clear();
+            }
+            ClearEntityCache();
             return;
         }
 
         auto* niCam = *reinterpret_cast<RE::NiCamera**>(
             lmBase + kLocalMapCameraOffset + kNiCameraSubOffset);
         if (!niCam) {
+            {
             std::lock_guard<std::mutex> lock(g_cacheMutex);
             g_cache.clear();
+            }
+            ClearEntityCache();
             return;
         }
 
@@ -193,16 +288,208 @@ namespace {
             }
         }
 
+        ProjectEntities(niCam);
+
         std::lock_guard<std::mutex> lock(g_cacheMutex);
         g_cache = std::move(next);
     }
 
+    void ClearOutOfRangeHover() {
+        const auto lmBase = GetActiveLocalMapBase();
+        if (!lmBase) return;
+        auto* hoveredIdx = reinterpret_cast<std::int32_t*>(lmBase + kHoveredIdxOffset);
+        if (*hoveredIdx >= 0 && !HoverImageRenderer::IsWithinLocalHoverRange(*hoveredIdx)) {
+            *hoveredIdx = -1;
+        }
+    }
+
     using RefreshMarkers_t = void(*)(void*);
     void HookedRefreshMarkers(void* a_menu) {
+        if (GetActiveLocalMapBase() && g_scanPending.exchange(false)) ScanEntities();
         RefreshProjections();
         auto orig = reinterpret_cast<RefreshMarkers_t>(g_lmrTrampolineAddr);
         orig(a_menu);
+        ClearOutOfRangeHover();
     }
+
+    void DrawRoute(ImDrawList* a_dl, RE::NiCamera* a_cam, float a_vpL, float a_vpT, float a_vpR, float a_vpB,
+                   float a_cursorW, float a_cursorH, ImVec2 a_disp, float a_time) {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* cell = player ? player->GetParentCell() : nullptr;
+        if (!cell) return;
+        const auto route = NavRoute::GetRoute();
+        auto* mapWorld = cell->IsInteriorCell() ? nullptr : player->GetWorldspace();
+        const RE::FormID mapSpace = mapWorld ? mapWorld->GetFormID() : cell->GetFormID();
+        if (route.spaceID != mapSpace || route.points.size() < 2) return;
+
+        auto& camData = a_cam->GetRuntimeData();
+        auto& camData2 = a_cam->GetRuntimeData2();
+        auto project = [&](const RE::NiPoint3& a_p, ImVec2& a_out) {
+            float sx, sy, sz;
+            if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, a_p, sx, sy, sz, 1e-5f) ||
+                !MapDraw::ProjectionDepthValid(sz)) {
+                return false;
+            }
+            const float menuX = a_vpL + sx * (a_vpR - a_vpL);
+            const float menuY = a_vpT + (1.0f - sy) * (a_vpB - a_vpT);
+            a_out = ImVec2((menuX / a_cursorW) * a_disp.x, (menuY / a_cursorH) * a_disp.y);
+            return true;
+        };
+
+        std::vector<ImVec2> pts;
+        std::vector<float> arcs;
+        float arc = 0.0f;
+        for (std::size_t i = 0; i < route.points.size(); ++i) {
+            if (i > 0) arc += std::hypot(route.points[i].x - route.points[i - 1].x, route.points[i].y - route.points[i - 1].y);
+            ImVec2 screen;
+            if (project(route.points[i], screen)) {
+                pts.push_back(screen);
+                arcs.push_back(arc);
+            }
+        }
+
+        std::vector<ImVec2> restPts;
+        std::vector<float> restArcs;
+        if (!pts.empty()) {
+            const auto rest = NavRoute::RestPoints(route, mapWorld);
+            for (std::size_t i = 0; i < rest.size(); ++i) {
+                if (i > 0) arc += std::hypot(rest[i].x - rest[i - 1].x, rest[i].y - rest[i - 1].y);
+                ImVec2 screen;
+                if (project(rest[i], screen)) {
+                    restPts.push_back(screen);
+                    restArcs.push_back(arc);
+                }
+            }
+        }
+
+        const auto* s = Settings::GetSingleton();
+        MapDraw::RouteTrailStyle style;
+        style.line = IM_COL32(s->navRouteColorR, s->navRouteColorG, s->navRouteColorB, s->navRouteColorA);
+        style.glow = IM_COL32(s->navRouteGlowR, s->navRouteGlowG, s->navRouteGlowB, s->navRouteGlowA);
+        style.chevron = IM_COL32(s->navRouteChevronR, s->navRouteChevronG, s->navRouteChevronB, s->navRouteChevronA);
+        MapDraw::DrawRouteTrail(a_dl, pts, arcs, restPts, restArcs, style, UIScale::Px(s->navRouteThickness), UIScale::Master(), a_time,
+                                MapDraw::kOwnEndArc, "localMapRoute");
+    }
+
+    struct DrawnEntity {
+        ImVec2        pos;
+        RE::FormID    formID;
+        bool          isActor;
+        EntityMarkerSource::Category    category;
+        EntityMarkerSource::SubCategory subCategory;
+        ActorMarkerSource::ActorMarker::Allegiance allegiance;
+        bool          engaged;
+        LocalMapLegend::Row row;
+    };
+
+    std::vector<DrawnEntity> BuildDrawnEntities(float a_vpL, float a_vpT, float a_vpR, float a_vpB,
+                                                float a_cursorW, float a_cursorH, ImVec2 a_disp,
+                                                LocalMapLegend::Counts& a_counts) {
+        std::vector<DrawnEntity> drawn;
+        std::lock_guard<std::mutex> lock(g_entityMutex);
+        drawn.reserve(g_entityCache.size());
+        for (const auto& c : g_entityCache) {
+            const auto row = c.isActor ? LocalMapLegend::RowForActor(c.allegiance)
+                                       : LocalMapLegend::RowForEntity(c.category, c.subCategory);
+            const bool shown = c.isActor ? LocalMapLegend::IsRowShown(row)
+                                         : Settings::GetSingleton()->LocalLegendShows(c.category, c.subCategory);
+            if (!shown) continue;
+            if (row != LocalMapLegend::kNoRow) ++a_counts[static_cast<std::size_t>(row)];
+
+            if (c.nx < 0.0f || c.nx > 1.0f || c.ny < 0.0f || c.ny > 1.0f) continue;
+            const float menuX = a_vpL + c.nx * (a_vpR - a_vpL);
+            const float menuY = a_vpT + c.ny * (a_vpB - a_vpT);
+            drawn.push_back({ ImVec2((menuX / a_cursorW) * a_disp.x, (menuY / a_cursorH) * a_disp.y),
+                              c.formID, c.isActor, c.category, c.subCategory, c.allegiance, c.engaged, row });
+        }
+        return drawn;
+    }
+
+    float EntityBadgeSide() {
+        return UIScale::Px(static_cast<float>(Settings::GetSingleton()->navInspectEntityIconSize) * 0.5f) * 2.0f;
+    }
+
+    float ActorDotRadius() {
+        return UIScale::Px(static_cast<float>(Settings::GetSingleton()->navInspectActorDotSize));
+    }
+
+    ImU32 EntityFallbackColor(EntityMarkerSource::Category a_cat) {
+        using Cat = EntityMarkerSource::Category;
+        switch (a_cat) {
+            case Cat::Corpse:     return MapTheme::kEntityCorpse;
+            case Cat::Ingredient: return MapTheme::kEntityIngredient;
+            case Cat::Container:  return MapTheme::kEntityContainer;
+            default:              return MapTheme::kEntityLoot;
+        }
+    }
+
+    ImU32 ActorColor(const DrawnEntity& a_actor) {
+        using Al = ActorMarkerSource::ActorMarker::Allegiance;
+        switch (a_actor.allegiance) {
+            case Al::Ally:    return MapTheme::kActorAlly;
+            case Al::Hostile: return a_actor.engaged ? MapTheme::kActorHostile : MapTheme::kActorHostileIdle;
+            case Al::Animal:  return MapTheme::kActorAnimal;
+            default:          return MapTheme::kActorNeutral;
+        }
+    }
+
+    void DrawEntityLayer(ImDrawList* a_dl, const std::vector<DrawnEntity>& a_entities) {
+        const float badgeSide = EntityBadgeSide();
+        const float dotRadius = ActorDotRadius();
+        for (const auto& e : a_entities) {
+            if (e.isActor) {
+                MapDraw::DrawDotFx(a_dl, e.pos, dotRadius, ActorColor(e));
+                continue;
+            }
+            ID3D11ShaderResourceView* icon = nullptr;
+            if (const char* sub = EntityMarkerSource::IconNameFor(e.category, e.subCategory)) {
+                icon = TextureManager::GetIconByName(sub);
+            }
+            if (const char* cat = EntityMarkerSource::CategoryIconName(e.category); !icon && cat) {
+                icon = TextureManager::GetIconByName(cat);
+            }
+            if (icon) {
+                MapDraw::DrawEntityIconBadge(a_dl, icon, e.pos, badgeSide, 1.0f, true);
+            } else {
+                MapDraw::DrawDotFx(a_dl, e.pos, UIScale::Px(4.0f), EntityFallbackColor(e.category));
+            }
+        }
+    }
+
+    const DrawnEntity* PickHoveredEntity(const std::vector<DrawnEntity>& a_entities, ImVec2 a_mouse) {
+        const float badgeHalf = EntityBadgeSide() * 0.5f;
+        const float dotHalf = ActorDotRadius() + UIScale::Px(4.0f);
+        for (auto it = a_entities.rbegin(); it != a_entities.rend(); ++it) {
+            const float half = it->isActor ? dotHalf : badgeHalf;
+            const MapDraw::Rect box{ ImVec2(it->pos.x - half, it->pos.y - half),
+                                     ImVec2(it->pos.x + half, it->pos.y + half) };
+            if (MapDraw::PointInRect(a_mouse, box)) return &*it;
+        }
+        return nullptr;
+    }
+
+    std::string ResolveEntityName(RE::FormID a_formID) {
+        auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_formID);
+        if (!ref) return {};
+        const auto owner = EntityMarkerSource::GetAshPileActor(*ref);
+        auto* named = owner ? owner.get() : ref;
+        const char* name = named->GetDisplayFullName();
+        return name ? name : std::string{};
+    }
+}
+
+void LocalMapRenderer::OnMapOpened() {
+    g_scanPending.store(true);
+}
+
+void LocalMapRenderer::OnMapClosed() {
+    g_scanPending.store(false);
+    g_scan = {};
+    ClearEntityCache();
+}
+
+void LocalMapRenderer::RequestRescan() {
+    g_scanPending.store(true);
 }
 
 void LocalMapRenderer::Install() {
@@ -261,6 +548,8 @@ void LocalMapRenderer::Draw() {
         _beaconHovered.store(false);
         return;
     }
+
+    NavPerf::Laps perfLaps("localMap", "panels");
 
     ImDrawList* dl       = ImGui::GetBackgroundDrawList();
     ImVec2      dispSize = ImGui::GetIO().DisplaySize;
@@ -322,6 +611,15 @@ void LocalMapRenderer::Draw() {
 
     }
 
+    perfLaps.Mark("markers");
+    LocalMapLegend::Counts legendCounts{};
+    const auto drawnEntities = BuildDrawnEntities(vpL, vpT, vpR, vpB, cursorW, cursorH, dispSize, legendCounts);
+    constexpr float kLegendCornerInset = 24.0f;
+    LocalMapLegend::Draw(legendCounts,
+                         ImVec2((vpL / cursorW) * dispSize.x + UIScale::Px(kLegendCornerInset),
+                                (vpT / cursorH) * dispSize.y + UIScale::Px(kLegendCornerInset)));
+    perfLaps.Mark("entities");
+
     auto* niCam = *reinterpret_cast<RE::NiCamera**>(lmBase + kLocalMapCameraOffset + kNiCameraSubOffset);
     std::vector<std::vector<ImVec2>> visibleSegments;
     std::vector<std::vector<float>> visibleSegmentZ;
@@ -370,6 +668,8 @@ void LocalMapRenderer::Draw() {
         }
 
     }
+
+    perfLaps.Mark("trailProject");
 
     ImVec2 clipMin((vpL / cursorW) * dispSize.x, (vpT / cursorH) * dispSize.y);
     ImVec2 clipMax((vpR / cursorW) * dispSize.x, (vpB / cursorH) * dispSize.y);
@@ -426,6 +726,16 @@ void LocalMapRenderer::Draw() {
         if (MapDraw::PointInRect(mouse, MapDraw::PinBox(v.px, v.py, UIScale::Master()))) { activeBeacon = &v; break; }
     }
 
+    const DrawnEntity* hoveredEntity = nullptr;
+    if (!active && !activeBeacon && !HoverImageRenderer::IsLocalMarkerHovered() &&
+        !MapMarkerRenderer::GetSingleton()->IsNoteDialogOpen() &&
+        !MapMarkerRenderer::GetSingleton()->IsCustomMenuActive() &&
+        !LocalMapLegend::IsMouseOver()) {
+        hoveredEntity = PickHoveredEntity(drawnEntities, mouse);
+    }
+
+    perfLaps.Mark("hover");
+
     const float timeSec = std::chrono::duration<float>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 
@@ -457,6 +767,15 @@ void LocalMapRenderer::Draw() {
             }
         }
     }
+
+    perfLaps.Mark("trailDraw");
+    if (const auto* routeSettings = Settings::GetSingleton(); niCam && routeSettings->navRouteEnabled && routeSettings->navRouteShowLocalMap) {
+        DrawRoute(dl, niCam, vpL, vpT, vpR, vpB, cursorW, cursorH, dispSize, timeSec);
+    }
+
+    perfLaps.Mark("route");
+    DrawEntityLayer(dl, drawnEntities);
+    perfLaps.Mark("entityLayer");
 
     for (const auto& v : visible) {
         // Beacon draws its own dot+ring further down; skip so the two don't stack.
@@ -529,6 +848,8 @@ void LocalMapRenderer::Draw() {
         }
     }
 
+    perfLaps.Mark("pins");
+
     if (active) {
         auto pl = MapDraw::ComputeInfoPanel(active->px, active->py, active->note.c_str(), dispSize, titleScale, bodyScale,
                                             static_cast<float>(scaleSet->markerHoverOffsetX),
@@ -554,6 +875,34 @@ void LocalMapRenderer::Draw() {
     _destButtonTarget.store(0);
     _editButtonTarget.store(0);
     _beaconHovered.store(activeBeacon != nullptr);
+
+    if (hoveredEntity) {
+        const std::string rowLabel = hoveredEntity->row != LocalMapLegend::kNoRow
+                                         ? LocalMapLegend::RowLabel(hoveredEntity->row)
+                                         : LocalMapLegend::CategoryLabel(hoveredEntity->category);
+        std::string entityName = ResolveEntityName(hoveredEntity->formID);
+        const bool named = !entityName.empty();
+        if (!named) entityName = rowLabel;
+
+        auto pl = MapDraw::ComputeInfoPanel(hoveredEntity->pos.x, hoveredEntity->pos.y, entityName.c_str(), dispSize,
+                                            titleScale, bodyScale,
+                                            static_cast<float>(scaleSet->markerHoverOffsetX),
+                                            static_cast<float>(scaleSet->markerHoverOffsetY),
+                                            geometryScale, titleBaseScale);
+        MapDraw::DrawPanelCard(dl, pl.panel.mn, pl.panel.mx, scaleSet->BgCol(), scaleSet->BorderCol(), 1.0f, geometryScale);
+
+        const float fs = ImGui::GetFontSize();
+        MapDraw::DrawTextShadowed(dl, titleFont, fs * titleScale,
+                                  ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY),
+                                  scaleSet->TitleCol(), entityName.c_str(), nullptr,
+                                  pl.noteWrapW);
+        if (named) {
+            dl->AddText(ImGui::GetFont(), fs * bodyScale * 0.85f,
+                        ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY + pl.nameH + 2.0f * geometryScale),
+                        MapDraw::FadeAlpha(scaleSet->BodyCol(), MapDraw::kLabelAlpha),
+                        rowLabel.c_str());
+        }
+    }
 
     if (activeBeacon) {
         const char* beaconLabel = activeBeacon->note.c_str();
