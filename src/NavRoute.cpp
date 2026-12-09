@@ -769,9 +769,16 @@ namespace {
                     }
                 }
                 std::ranges::sort(nearby);
+                const float gapXY = DistXY(plan.last, a_to);
                 std::vector<char> tried(a_graph->tris.size(), 0);
                 int tries = 0;
+                bool hopTooLong = false;
                 for (const auto& [hop, tri] : nearby) {
+                    if (hop >= gapXY) {
+                        hopTooLong = true;
+                        if (a_log) logger::info("[NavRoute] island skipped hop={:.0f} gap={:.0f}", hop, gapXY);
+                        break;
+                    }
                     if (tried[tri]) continue;
                     if (++tries > kMaxTries) break;
                     const auto patch = ConnectedPatch(*a_graph, tri);
@@ -787,7 +794,7 @@ namespace {
                     }
                     break;
                 }
-                if (a_log && route.lead.empty()) logger::info("[NavRoute] island no connected ground within {:.0f}", kMaxHop);
+                if (a_log && route.lead.empty() && !hopTooLong) logger::info("[NavRoute] island no connected ground within {:.0f}", kMaxHop);
             }
 
             chain = std::move(plan.chain);

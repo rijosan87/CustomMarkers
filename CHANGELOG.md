@@ -1,3 +1,9 @@
+# Version 1.4.0
+
+## Fixes
+
+- **Destination Route:** Routes to doors on raised steps, as in Riften, follow the walkways instead of a long dashed line.
+
 # Version 1.3.9
 
 ## Features
