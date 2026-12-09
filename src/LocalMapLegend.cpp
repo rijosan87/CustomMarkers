@@ -36,6 +36,7 @@ namespace {
         { nullptr, "Settings.Urns",        "urn",       &Settings::localLegendUrns,        0 },
         { nullptr, "Settings.Coffins",     "coffin",    &Settings::localLegendCoffins,     0 },
         { nullptr, "Settings.Strongboxes", "strongbox", &Settings::localLegendStrongboxes, 0 },
+        { nullptr, "Settings.OtherContainers", "container", &Settings::localLegendOtherContainers, 0 },
 
         { "Settings.LooseLoot", "Settings.Weapons", "weapon", &Settings::localLegendWeapons, 0 },
         { nullptr, "Settings.Ammo",     "ammo",     &Settings::localLegendAmmo,     0 },
@@ -106,6 +107,7 @@ namespace LocalMapLegend {
             case Sub::ContUrn:        return Row::Urns;
             case Sub::ContCoffin:     return Row::Coffins;
             case Sub::ContStrongbox:  return Row::Strongboxes;
+            case Sub::ContOther:      return Row::OtherContainers;
             case Sub::LootWeapon:     return Row::Weapons;
             case Sub::LootAmmo:       return Row::Ammo;
             case Sub::LootArmor:      return Row::Armor;

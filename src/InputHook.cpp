@@ -9,6 +9,7 @@
 #include "MenuUtils.h"
 #include "Settings.h"
 #include "PathTracker.h"
+#include "PartySheetState.h"
 #include "ImGui/Renderer.h"
 
 #include <RE/Skyrim.h>
@@ -68,6 +69,7 @@ namespace {
     };
     static VisibilityToggleLatch s_glanceToggleLatch{};
     static VisibilityToggleLatch s_lootBeamToggleLatch{};
+    static VisibilityToggleLatch s_toggleHUDLatch{};
 
     struct ControllerInspectInputState {
         bool openTapPending{ false };
@@ -538,6 +540,24 @@ namespace {
                         s_lootBeamToggleLatch.active = true;
                         s_lootBeamToggleLatch.device = device;
                         s_lootBeamToggleLatch.idCode = idCode;
+                        consume = true;
+                    }
+
+                    if (s_toggleHUDLatch.active &&
+                        s_toggleHUDLatch.device == device &&
+                        s_toggleHUDLatch.idCode == idCode) {
+                        consume = true;
+                        if (btn->IsUp()) {
+                            s_toggleHUDLatch.active = false;
+                        }
+                    } else if (!controllerInspectHandled && !s_toggleHUDLatch.active && btn->IsDown() &&
+                               !hudKeysBlocked && !blockKeys &&
+                               HotkeyMatches(code, settings->toggleHUDKey,
+                                             settings->toggleHUDModifier) &&
+                               PartySheetState::ToggleHUD()) {
+                        s_toggleHUDLatch.active = true;
+                        s_toggleHUDLatch.device = device;
+                        s_toggleHUDLatch.idCode = idCode;
                         consume = true;
                     }
 

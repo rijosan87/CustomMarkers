@@ -11,7 +11,7 @@
 namespace LocalMapLegend {
     enum class Row : std::uint8_t {
         Allies, Hostiles, Neutral, Wildlife,
-        Chests, Barrels, Sacks, Urns, Coffins, Strongboxes,
+        Chests, Barrels, Sacks, Urns, Coffins, Strongboxes, OtherContainers,
         Weapons, Ammo, Armor, Gold, Keys, Potions, Food, Drinks, Books, SoulGems, Scrolls, OreVeins,
         Humanoids, Creatures,
         LooseIngredients, Plants,

@@ -1,3 +1,19 @@
+# Version 1.3.9
+
+## Features
+
+- **Toggle HUD:** One key hides all overlays. Works on its own, and with Party Sheet it also hides Party Sheet's HUD, even on the same key.
+- **Mini Radar:** Indoors, the radar label names the nearest chest, corpse, loot or NPC you face. Setting Name Nearby Things Indoors.
+
+## Fixes
+
+- **Stat Card:** Mistveil Keep shows its Castle service again.
+- **Mini Radar and Inspect:** Emptied chests and corpses no longer show, searched ones with loot left show dimmed.
+- **World Map:** Fort Dawnguard, Forgotten Vale, Giant's Grove and other markers from DLC or mod areas can be hovered and clicked again on the 3D map.
+- **World Map:** A vanilla destination left from Map Takeover Off or an older save no longer stays on the map and compass or opens the "move your marker" box.
+- **Mini Radar:** New Other Containers toggle hides crates and other unlisted containers, such as those from Dynamic Things Alternative.
+- **Mini Radar:** Radar label shows names and objectives as the game writes them instead of all caps.
+
 # Version 1.3.8
 
 ## Features

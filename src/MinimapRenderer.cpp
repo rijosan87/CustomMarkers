@@ -35,6 +35,7 @@ namespace {
 #include "PNGIIBridge.h"
 #include "HoverImageRenderer.h"
 #include "QuestTracker.h"
+#include "LootBeamRenderer.h"
 #include <unordered_set>
 #include "GlanceBounds.h"
 #include "PartySheetState.h"
@@ -376,14 +377,6 @@ namespace {
         return (c & ~IM_COL32_A_MASK) | (ca << IM_COL32_A_SHIFT);
     }
 
-    std::string BannerCase(const std::string& a_text) {
-        std::string out = a_text;
-        for (auto& c : out) {
-            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    }
-        return out;
-        }
-
     float TrackedTextWidth(ImFont* a_font, float a_size, const char* a_text, float a_tracking) {
         float width = 0.0f;
         int count = 0;
@@ -539,6 +532,18 @@ namespace {
         dl->AddLine(a_origin, e2, FadeCol(IM_COL32(255, 255, 255, 60), a_alpha), UIScale::Px(1.0f));
     }
 
+    constexpr float kSearchedHolderAlpha = 0.5f;
+    bool HolderLootAlpha(const EntityMarkerSource::EntityMarker& a_e, float& a_alpha) {
+        using Cat = EntityMarkerSource::Category;
+        if (a_e.category != Cat::Container && a_e.category != Cat::Corpse) return true;
+        switch (LootBeamRenderer::GetHolderLoot(a_e.formID)) {
+            case LootBeamRenderer::HolderLoot::Empty:    return false;
+            case LootBeamRenderer::HolderLoot::Searched: a_alpha *= kSearchedHolderAlpha; break;
+            default: break;
+        }
+        return true;
+    }
+
     // Rim entries are selected where they are drawn, not on their true bearing.
     std::unordered_map<RE::FormID, float> s_rimOffsets;  // Eased rim spacing, radians of bearing
 
@@ -596,6 +601,51 @@ namespace {
             return held->entry;
         }
         current = best->entry->formID;
+        return best->entry;
+    }
+
+    struct NearbyCandidate {
+        RE::FormID id;
+        RE::NiPoint3 position;
+        std::string name;
+        const EntityMarkerSource::EntityMarker* entity;
+        bool dimmed;
+    };
+    constexpr float kNearbyLabelUnits = 1050.0f;
+
+    const NearbyCandidate* PickLookAtNearby(const std::vector<NearbyCandidate>& a_candidates,
+                                            const RE::NiPoint3& a_player, float a_cameraAngle,
+                                            RE::FormID& a_current) {
+        constexpr float kTieBand = 0.05235988f;
+        constexpr float kSwitchBand = 0.08726646f;
+        RE::FormID& current = a_current;
+
+        struct Candidate {
+            const NearbyCandidate* entry;
+            float offset;
+            float dist;
+        };
+        std::vector<Candidate> inCone;
+        float smallest = kViewConeHalf;
+        for (const auto& c : a_candidates) {
+            const float dx = c.position.x - a_player.x;
+            const float dy = c.position.y - a_player.y;
+            const float offset = std::abs(std::remainder(std::atan2(dx, dy) - a_cameraAngle, 6.2831853f));
+            if (offset > kViewConeHalf) continue;
+            inCone.push_back({ &c, offset, std::hypot(dx, dy) });
+            smallest = (std::min)(smallest, offset);
+        }
+
+        const Candidate* best = nullptr;
+        const Candidate* held = nullptr;
+        for (const auto& c : inCone) {
+            if (c.entry->id == current) held = &c;
+            if (c.offset > smallest + kTieBand) continue;
+            if (!best || c.dist < best->dist) best = &c;
+        }
+        if (!best) return nullptr;
+        if (held && held->offset <= best->offset + kSwitchBand) return held->entry;
+        current = best->entry->id;
         return best->entry;
     }
 
@@ -2080,13 +2130,15 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                 const auto& e = visual.marker;
                 if (!e.discovered) continue;  // proximity fog: never seen it yet
                 if (!s->GlanceSubEnabled(e.category, e.subCategory)) continue;  // flat per-view subtype gate
+                float lootAlpha = 1.0f;
+                if (!HolderLootAlpha(e, lootAlpha)) continue;
 
                 ImVec2 rp = WorldToGlance(e.position, f.playerPos, glanceScale, glanceRotation);
                 const ImVec2 projected(center.x + rp.x, center.y + rp.y);
                 if (!boundary.Contains(projected, entityExtent)) continue;  // off-radar: don't draw
                 const float edgeAlpha = e.category == EntityMarkerSource::Category::Door ? 1.0f :
                     MinimapEntityTransition::EdgeAlpha(boundary, projected, entityExtent, UIScale::Px(12.0f));
-                const float entityAlpha = a_alpha * visual.alpha * edgeAlpha;
+                const float entityAlpha = a_alpha * visual.alpha * edgeAlpha * lootAlpha;
                 if (entityAlpha <= 0.0f) continue;
                 ImVec2 g = projected;
 
@@ -2437,6 +2489,58 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             ? labelName
             : std::format("{}, {}", labelName, focusDistance);
     }
+    const bool inCombat = static_cast<float>(ImGui::GetTime()) - _lastCombatTime < 1.5f;
+    if (!look && !f.isExterior && !inCombat && settings->navGlanceShowLabel && settings->navGlanceLabelNearbyIndoors &&
+        snap.valid && glanceSnapSameSpace) {
+        using Al = ActorMarkerSource::ActorMarker::Allegiance;
+        const auto inReach = [&](const RE::NiPoint3& a_pos) {
+            return std::hypot(a_pos.x - f.playerPos.x, a_pos.y - f.playerPos.y) < kNearbyLabelUnits;
+        };
+        const auto nameOf = [](RE::FormID a_id) -> std::string {
+            auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id);
+            const char* name = ref ? ref->GetDisplayFullName() : nullptr;
+            return name ? name : "";
+        };
+        std::vector<NearbyCandidate> nearby;
+        std::vector<NearbyCandidate> nearbyActors;
+        for (const auto& visual : entityVisuals) {
+            const auto& e = visual.marker;
+            if (!e.discovered || visual.alpha <= 0.0f || e.category == EntityMarkerSource::Category::Door) continue;
+            if (!settings->GlanceSubEnabled(e.category, e.subCategory) || !inReach(e.position)) continue;
+            float lootAlpha = 1.0f;
+            if (!HolderLootAlpha(e, lootAlpha)) continue;
+            auto name = nameOf(e.formID);
+            if (!name.empty()) nearby.push_back({ e.formID, e.position, std::move(name), &e, lootAlpha < 1.0f });
+        }
+        for (const auto& [id, g] : _actorGhosts) {
+            if (g.frozen || g.alpha <= 0.0f || !inReach(g.position)) continue;
+            if ((Al::Ally == g.allegiance && !settings->navActorShowAlly) ||
+                (Al::Hostile == g.allegiance && !settings->navActorShowHostile) ||
+                (Al::Neutral == g.allegiance && !settings->navActorShowNeutral) ||
+                (Al::Animal == g.allegiance && !settings->navActorShowAnimal)) continue;
+            auto name = nameOf(id);
+            if (Al::Hostile == g.allegiance && !name.empty())
+                name = std::format("{}, {} {}", name, LocalizationManager::Get("Navigation.LevelAbbrev"), g.level);
+            if (!name.empty()) nearbyActors.push_back({ id, g.position, std::move(name), nullptr, false });
+        }
+        static RE::FormID currentEntity = 0;
+        static RE::FormID currentActor = 0;
+        const auto* pick = PickLookAtNearby(nearby, f.playerPos, f.cameraAngle, currentEntity);
+        if (!pick) pick = PickLookAtNearby(nearbyActors, f.playerPos, f.cameraAngle, currentActor);
+        if (pick) {
+            labelId = pick->id;
+            labelName = pick->name;
+            labelText = pick->name;
+            labelDimmed = pick->dimmed;
+            if (settings->navGlanceLabelShowIcon && pick->entity) {
+                const auto& e = *pick->entity;
+                if (const char* sub = EntityMarkerSource::IconNameFor(e.category, e.subCategory))
+                    labelIcon = TextureManager::GetIconByName(sub);
+                if (!labelIcon)
+                    labelIcon = TextureManager::GetIconByName(EntityMarkerSource::CategoryIconName(e.category));
+            }
+        }
+    }
     bool enemyLabel = false;
     if (settings->navGlanceShowLabel && settings->navGlanceLabelCombatEnemy &&
         settings->navActorShowHostile &&
@@ -2692,7 +2796,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
         if (!titleFont) titleFont = ImGui::GetFont();
         const float titleSize = titleFont->FontSize * UIScale::Font() *
             std::clamp(settings->navGlanceLabelScale, 0.5f, 3.0f);
-        const std::string bannerTitle = BannerCase(s_radarLabel.text);
+        const std::string& bannerTitle = s_radarLabel.text;
         const float tracking = titleSize * 0.08f;
         const float wrapWidth = halfSize * 3.0f;
         std::vector<std::string> titleLines = WrapBannerLines(titleFont, titleSize, bannerTitle, tracking, wrapWidth);
@@ -2944,6 +3048,8 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                     if (!e.discovered) continue;  // proximity fog: never seen it yet
                     using Cat = EntityMarkerSource::Category;
                     if (!s->InspectSubEnabled(e.category, e.subCategory)) continue;  // flat per-view subtype gate
+                    float entityAlpha = a_alpha;
+                    if (!HolderLootAlpha(e, entityAlpha)) continue;
 
                     ImVec2 g;
                     if (!ProjectWithSnapshot(snap, e.position, vMin, vSize, g)) continue;
@@ -2957,7 +3063,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                         icon = TextureManager::GetIconByName(EntityMarkerSource::CategoryIconName(e.category));
                     if (icon) {
                         const float side = doorDest ? UIScale::Px(static_cast<float>(s->navInspectDoorIconSize)) : half * 2.0f;
-                        MapDraw::DrawEntityIconBadge(dl, icon, g, side, a_alpha,
+                        MapDraw::DrawEntityIconBadge(dl, icon, g, side, entityAlpha,
                                                      e.category != Cat::Door, doorTint);
                         continue;
                     }
@@ -2968,34 +3074,32 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                             // White X, two 2px strokes.
                             const float arm = UIScale::Px(4.0f);
                             const float stroke = UIScale::Px(2.0f);
-                            dl->AddLine(ImVec2(g.x - arm, g.y - arm), ImVec2(g.x + arm, g.y + arm), FadeCol(MapTheme::kEntityCorpse, a_alpha), stroke);
-                            dl->AddLine(ImVec2(g.x - arm, g.y + arm), ImVec2(g.x + arm, g.y - arm), FadeCol(MapTheme::kEntityCorpse, a_alpha), stroke);
+                            dl->AddLine(ImVec2(g.x - arm, g.y - arm), ImVec2(g.x + arm, g.y + arm), FadeCol(MapTheme::kEntityCorpse, entityAlpha), stroke);
+                            dl->AddLine(ImVec2(g.x - arm, g.y + arm), ImVec2(g.x + arm, g.y - arm), FadeCol(MapTheme::kEntityCorpse, entityAlpha), stroke);
                             break;
                         }
                         case Cat::Door: {
                             // Tan vertical rounded rect 5x9.
                             const float hw = UIScale::Px(2.5f), hh = UIScale::Px(4.5f);
                             dl->AddRectFilled(ImVec2(g.x - hw, g.y - hh), ImVec2(g.x + hw, g.y + hh),
-                                              FadeCol(MapTheme::kEntityDoor, a_alpha), UIScale::Px(1.5f));
+                                              FadeCol(MapTheme::kEntityDoor, entityAlpha), UIScale::Px(1.5f));
                             break;
                         }
                         case Cat::Container: {
                             // Orange 7px square, filled + outline.
                             const float hs = UIScale::Px(3.5f);
                             dl->AddRectFilled(ImVec2(g.x - hs, g.y - hs), ImVec2(g.x + hs, g.y + hs),
-                                              FadeCol(MapTheme::kEntityContainer, a_alpha));
+                                              FadeCol(MapTheme::kEntityContainer, entityAlpha));
                             dl->AddRect(ImVec2(g.x - hs, g.y - hs), ImVec2(g.x + hs, g.y + hs),
-                                        FadeCol(IM_COL32(20, 15, 5, 235), a_alpha));
+                                        FadeCol(IM_COL32(20, 15, 5, 235), entityAlpha));
                             break;
                         }
                         case Cat::LooseLoot: {
-                            // Orange 4px filled circle.
-                            MapDraw::DrawDotFx(dl, g, UIScale::Px(4.0f), FadeCol(MapTheme::kEntityLoot, a_alpha));
+                            MapDraw::DrawDotFx(dl, g, UIScale::Px(4.0f), FadeCol(MapTheme::kEntityLoot, entityAlpha));
                             break;
                         }
                         case Cat::Ingredient: {
-                            // Green 4px filled circle, mirrors the loot dot.
-                            MapDraw::DrawDotFx(dl, g, UIScale::Px(4.0f), FadeCol(MapTheme::kEntityIngredient, a_alpha));
+                            MapDraw::DrawDotFx(dl, g, UIScale::Px(4.0f), FadeCol(MapTheme::kEntityIngredient, entityAlpha));
                             break;
                         }
                     }

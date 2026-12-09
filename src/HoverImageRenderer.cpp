@@ -449,6 +449,7 @@ namespace {
             }
             a_pos.x += ws->worldMapOffsetData.mapOffsetX;
             a_pos.y += ws->worldMapOffsetData.mapOffsetY;
+            a_pos.z += ws->worldMapOffsetData.mapOffsetZ;
             ws = parent;
         }
         return false;
@@ -644,6 +645,16 @@ namespace {
                                 if (nm && a_out.name == nm) {
                                     serviceLocs.push_back(k);
                                     break;
+                                }
+                            }
+                            if (serviceLocs.empty() && !a_out.name.empty()) {
+                                const std::string suffix = " " + a_out.name;
+                                for (auto* k : kids) {
+                                    const std::string_view nm = k->GetFullName() ? k->GetFullName() : "";
+                                    if (nm.size() > suffix.size() && nm.ends_with(suffix)) {
+                                        serviceLocs.push_back(k);
+                                        break;
+                                    }
                                 }
                             }
                         }

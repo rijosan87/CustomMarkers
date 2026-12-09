@@ -3,6 +3,7 @@
 
 #include <Shlobj.h>
 #include <Windows.h>
+#include <chrono>
 #include <cstring>
 #include <spdlog/sinks/basic_file_sink.h>
 
@@ -414,6 +415,27 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
 namespace {
     PartySheetAPI::IPartySheetState1* g_partySheet = nullptr;
 
+    std::atomic<bool> g_localHUDHidden{ false };
+
+    bool g_partySheetHUDHidden = false;
+    std::atomic<std::chrono::steady_clock::time_point> g_partySheetUserToggleAt{};
+
+    constexpr auto kSameKeyToggleWindow = std::chrono::milliseconds(150);
+
+    void OnPartySheetState(const SKSE::MessagingInterface::Message* a_msg) {
+        const auto* state = static_cast<const PartySheetAPI::StateMsg*>(a_msg->data);
+        if (!state || a_msg->dataLen < sizeof(PartySheetAPI::StateMsg) || state->version != 1) {
+            return;
+        }
+        if (state->hudHidden == g_partySheetHUDHidden) {
+            return;
+        }
+        g_partySheetHUDHidden = state->hudHidden;
+        if (state->reason != PartySheetAPI::Reason::MenuOpen) {
+            g_partySheetUserToggleAt.store(std::chrono::steady_clock::now());
+        }
+    }
+
     void ForeignPluginMessageListener(SKSE::MessagingInterface::Message* a_msg) {
         if (!a_msg) {
             return;
@@ -423,6 +445,10 @@ namespace {
 
         if (!a_msg->sender ||
             std::strcmp(a_msg->sender, PartySheetAPI::kSender) != 0) {
+            return;
+        }
+        if (a_msg->type == PartySheetAPI::kMsg_State) {
+            OnPartySheetState(a_msg);
             return;
         }
         if (a_msg->type != PartySheetAPI::kMsg_Interface) {
@@ -449,9 +475,36 @@ void PartySheetState::RegisterListener() {
 
 bool PartySheetState::ShouldHideOverlay() {
     if (!g_partySheet) {
-        return false;  // Party Sheet not installed; nothing to yield to.
+        return g_localHUDHidden.load();
     }
     return g_partySheet->IsHUDHidden() || g_partySheet->IsFullscreenPanelOpen();
+}
+
+bool PartySheetState::ToggleHUD() {
+    if (!g_partySheet) {
+        const bool hidden = !g_localHUDHidden.load();
+        g_localHUDHidden.store(hidden);
+        logger::info("Toggle HUD (local): hidden={}", hidden);
+        return true;
+    }
+
+    const auto sinceUserToggle = std::chrono::steady_clock::now() - g_partySheetUserToggleAt.load();
+    if (sinceUserToggle < kSameKeyToggleWindow) {
+        logger::debug("Toggle HUD skipped, Party Sheet toggled it {} ms ago",
+                      std::chrono::duration_cast<std::chrono::milliseconds>(sinceUserToggle).count());
+        return true;
+    }
+
+    const bool hidden = !g_partySheet->IsHUDHidden();
+    const auto result = g_partySheet->RequestHUDHidden(SKSE::GetPluginHandle(), hidden,
+                                                       PartySheetAPI::Reason::UserToggle);
+    if (result != PartySheetAPI::APIResult::OK) {
+        logger::debug("Toggle HUD declined by Party Sheet, result={}", static_cast<int>(result));
+        return false;
+    }
+    g_partySheetHUDHidden = hidden;
+    logger::info("Toggle HUD (Party Sheet): hidden={}", hidden);
+    return true;
 }
 
 bool PartySheetState::IsFullscreenPanelOpen() {

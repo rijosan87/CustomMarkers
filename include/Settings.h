@@ -29,6 +29,8 @@ public:
     std::int32_t listPanelModifier = 0;
     std::int32_t pathTrackKey      = 0x14;  // T
     std::int32_t pathTrackModifier = 0;
+    std::int32_t toggleHUDKey      = -1;
+    std::int32_t toggleHUDModifier = 0;
 
     std::string language = "CustomMarkers_en";
     std::string lastSeenVersion;
@@ -107,6 +109,7 @@ public:
     bool         localLegendUrns = true;
     bool         localLegendCoffins = true;
     bool         localLegendStrongboxes = true;
+    bool         localLegendOtherContainers = true;
     bool         localLegendWeapons = true;
     bool         localLegendAmmo = true;
     bool         localLegendArmor = true;
@@ -139,6 +142,7 @@ public:
             case Sub::ContUrn:        return localLegendUrns;
             case Sub::ContCoffin:     return localLegendCoffins;
             case Sub::ContStrongbox:  return localLegendStrongboxes;
+            case Sub::ContOther:      return localLegendOtherContainers;
             case Sub::LootWeapon:     return localLegendWeapons;
             case Sub::LootAmmo:       return localLegendAmmo;
             case Sub::LootArmor:      return localLegendArmor;
@@ -163,7 +167,8 @@ public:
         }
         switch (a_cat) {
             case Cat::Container:  return localLegendChests || localLegendBarrels || localLegendSacks ||
-                                          localLegendUrns || localLegendCoffins || localLegendStrongboxes;
+                                          localLegendUrns || localLegendCoffins || localLegendStrongboxes ||
+                                          localLegendOtherContainers;
             case Cat::LooseLoot:  return localLegendWeapons || localLegendAmmo || localLegendArmor ||
                                           localLegendGold || localLegendKeys || localLegendPotions ||
                                           localLegendFood || localLegendDrinks || localLegendBooks ||
@@ -261,6 +266,7 @@ public:
     bool navGlanceLabelShowDistance = true;
     bool navGlanceLabelShowIcon = true;
     bool navGlanceLabelCombatEnemy = true;
+    bool navGlanceLabelNearbyIndoors = true;
     std::int32_t navGlanceLabelDistanceUnits = 0;
     int navInspectSizePct = 72;
     bool navRefreshOnInspect = true;
@@ -302,6 +308,7 @@ public:
     bool navGlanceEntContUrn        = false;
     bool navGlanceEntContCoffin     = false;
     bool navGlanceEntContStrongbox  = true;
+    bool navGlanceEntContOther      = true;
     bool navGlanceEntLootWeapon     = true;
     // Matches LootWeapon's default so splitting ammo off leaves radar behaviour
     // exactly as it was; the split exists for the loot beams, not the radar.
@@ -329,6 +336,7 @@ public:
     bool navInspectEntContUrn        = true;
     bool navInspectEntContCoffin     = true;
     bool navInspectEntContStrongbox  = true;
+    bool navInspectEntContOther      = true;
     bool navInspectEntLootWeapon     = true;
     bool navInspectEntLootAmmo       = true;
     bool navInspectEntLootArmor      = true;
@@ -375,6 +383,7 @@ public:
             case Sub::ContUrn:        return navGlanceEntContUrn;
             case Sub::ContCoffin:     return navGlanceEntContCoffin;
             case Sub::ContStrongbox:  return navGlanceEntContStrongbox;
+            case Sub::ContOther:      return navGlanceEntContOther;
             case Sub::LootWeapon:     return navGlanceEntLootWeapon;
             case Sub::LootAmmo:       return navGlanceEntLootAmmo;
             case Sub::LootArmor:      return navGlanceEntLootArmor;
@@ -399,7 +408,8 @@ public:
         }
         switch (a_cat) {
             case Cat::Container:  return navGlanceEntContChest || navGlanceEntContBarrel || navGlanceEntContSack ||
-                                          navGlanceEntContUrn || navGlanceEntContCoffin || navGlanceEntContStrongbox;
+                                          navGlanceEntContUrn || navGlanceEntContCoffin || navGlanceEntContStrongbox ||
+                                          navGlanceEntContOther;
             case Cat::LooseLoot:  return navGlanceEntLootWeapon || navGlanceEntLootAmmo || navGlanceEntLootArmor ||
                                           navGlanceEntLootGold ||
                                           navGlanceEntLootKey || navGlanceEntLootPotion || navGlanceEntLootFood ||
@@ -423,6 +433,7 @@ public:
             case Sub::ContUrn:        return navInspectEntContUrn;
             case Sub::ContCoffin:     return navInspectEntContCoffin;
             case Sub::ContStrongbox:  return navInspectEntContStrongbox;
+            case Sub::ContOther:      return navInspectEntContOther;
             case Sub::LootWeapon:     return navInspectEntLootWeapon;
             case Sub::LootAmmo:       return navInspectEntLootAmmo;
             case Sub::LootArmor:      return navInspectEntLootArmor;
@@ -447,7 +458,8 @@ public:
         }
         switch (a_cat) {
             case Cat::Container:  return navInspectEntContChest || navInspectEntContBarrel || navInspectEntContSack ||
-                                          navInspectEntContUrn || navInspectEntContCoffin || navInspectEntContStrongbox;
+                                          navInspectEntContUrn || navInspectEntContCoffin || navInspectEntContStrongbox ||
+                                          navInspectEntContOther;
             case Cat::LooseLoot:  return navInspectEntLootWeapon || navInspectEntLootAmmo || navInspectEntLootArmor ||
                                           navInspectEntLootGold ||
                                           navInspectEntLootKey || navInspectEntLootPotion || navInspectEntLootFood ||
@@ -462,7 +474,7 @@ public:
 
     bool GlanceAnyEntity() const {
         return navGlanceEntContChest || navGlanceEntContBarrel || navGlanceEntContSack || navGlanceEntContUrn ||
-               navGlanceEntContCoffin || navGlanceEntContStrongbox || navGlanceEntLootWeapon || navGlanceEntLootAmmo ||
+               navGlanceEntContCoffin || navGlanceEntContStrongbox || navGlanceEntContOther || navGlanceEntLootWeapon || navGlanceEntLootAmmo ||
                navGlanceEntLootArmor ||
                navGlanceEntLootGold || navGlanceEntLootKey || navGlanceEntLootPotion || navGlanceEntLootFood ||
                navGlanceEntLootDrink || navGlanceEntLootBook || navGlanceEntLootSoulGem || navGlanceEntLootScroll ||
@@ -472,7 +484,7 @@ public:
     }
     bool InspectAnyEntity() const {
         return navInspectEntContChest || navInspectEntContBarrel || navInspectEntContSack || navInspectEntContUrn ||
-               navInspectEntContCoffin || navInspectEntContStrongbox || navInspectEntLootWeapon || navInspectEntLootAmmo ||
+               navInspectEntContCoffin || navInspectEntContStrongbox || navInspectEntContOther || navInspectEntLootWeapon || navInspectEntLootAmmo ||
                navInspectEntLootArmor ||
                navInspectEntLootGold || navInspectEntLootKey || navInspectEntLootPotion || navInspectEntLootFood ||
                navInspectEntLootDrink || navInspectEntLootBook || navInspectEntLootSoulGem || navInspectEntLootScroll ||

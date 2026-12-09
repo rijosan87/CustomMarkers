@@ -158,7 +158,7 @@ namespace {
         auto* base = a_ref.GetBaseObject();
         auto* model = base ? base->As<RE::TESModel>() : nullptr;
         const char* mp = model ? model->GetModel() : nullptr;
-        if (!mp || !*mp) return SubCategory::None;
+        if (!mp || !*mp) return SubCategory::ContOther;
 
         std::string lower(mp);
         std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -189,7 +189,7 @@ namespace {
         if (lower.find("urn") != std::string::npos || lower.find("pot") != std::string::npos ||
             lower.find("canopicjar") != std::string::npos) return SubCategory::ContUrn;
         if (lower.find("coffin") != std::string::npos || lower.find("sarcophagus") != std::string::npos) return SubCategory::ContCoffin;
-        return SubCategory::None;
+        return SubCategory::ContOther;
     }
 
     std::string DoorDestinationName(RE::TESObjectREFR& a_door) {

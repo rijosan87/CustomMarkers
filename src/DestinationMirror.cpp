@@ -1,5 +1,7 @@
 #include "DestinationMirror.h"
 
+#include "MapCompat.h"
+
 #include "PlaceMarkerHook.h"
 #include "Settings.h"
 
@@ -11,6 +13,7 @@ namespace {
     std::atomic<bool> g_appliedPublic{ false };
     bool         g_reconcile = true;
     bool         g_lastEnabled = false;
+    bool         g_lastMapOff = false;
     RE::NiPoint3 g_lastPos{};
     RE::FormID   g_lastWorld = 0;
     std::uint32_t g_lastId = 0;
@@ -32,6 +35,11 @@ namespace {
         g_lastWorld = 0;
     }
 
+    bool HasVanillaDestination() {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        return player && static_cast<bool>(player->GetInfoRuntimeData().playerMapMarker);
+    }
+
     bool SamePoint(const RE::NiPoint3& a, const RE::NiPoint3& b) {
         return std::fabs(a.x - b.x) < 1.0f && std::fabs(a.y - b.y) < 1.0f && std::fabs(a.z - b.z) < 1.0f;
     }
@@ -41,12 +49,20 @@ namespace DestinationMirror {
     void Update(const std::vector<MapMarker>& a_markers) {
         const bool enabled = Settings::GetSingleton()->navShareDestination;
 
+        const bool mapOff = MapCompat::MapFeaturesOff();
+        const bool leftMapOff = g_lastMapOff && !mapOff;
+        g_lastMapOff = mapOff;
+
         if (!enabled) {
-            if (g_applied) ClearVanilla("setting turned off");
+            if (g_applied) {
+                ClearVanilla("setting turned off");
+            } else if (!mapOff && HasVanillaDestination()) {
+                ClearVanilla("not set by CMM");
+            }
             g_lastEnabled = false;
             return;
         }
-        if (!g_lastEnabled) {
+        if (!g_lastEnabled || leftMapOff) {
             g_lastEnabled = true;
             g_reconcile = true;
         }
@@ -98,7 +114,7 @@ namespace DestinationMirror {
     }
 
     ScopedHideHandle::ScopedHideHandle() {
-        if (!IsApplied()) return;
+        if (MapCompat::MapFeaturesOff()) return;
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return;
         auto& handle = player->GetInfoRuntimeData().playerMapMarker;

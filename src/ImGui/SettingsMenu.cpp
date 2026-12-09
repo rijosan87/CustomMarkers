@@ -427,6 +427,8 @@ namespace SettingsMenu {
                       &settings->navGlanceToggleKey, &settings->navGlanceToggleModifier);
         RenderBindRow(settings, LocalizationManager::Get("Settings.LootBeamToggleKey").c_str(), "lootbeamtoggle",
                       &settings->lootBeamToggleKey, &settings->lootBeamToggleModifier);
+        RenderBindRow(settings, LocalizationManager::Get("Settings.ToggleHUD").c_str(), "togglehud",
+                      &settings->toggleHUDKey, &settings->toggleHUDModifier);
 
         ImGui::Spacing();
         SectionLabel(LocalizationManager::Get("Settings.SectionLookPin").c_str());
@@ -936,6 +938,7 @@ namespace SettingsMenu {
             ImGui::SameLine();
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceLabelShowIcon").c_str(), &settings->navGlanceLabelShowIcon);
             ImGui::Checkbox(LocalizationManager::Get("Settings.ShowEnemyInCombat").c_str(), &settings->navGlanceLabelCombatEnemy);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.NameNearbyIndoors").c_str(), &settings->navGlanceLabelNearbyIndoors);
             {
                 const std::string unitMetric   = LocalizationManager::Get("Settings.DistanceUnitsMetric");
                 const std::string unitImperial = LocalizationManager::Get("Settings.DistanceUnitsImperial");
@@ -956,8 +959,9 @@ namespace SettingsMenu {
                         { LocalizationManager::Get("Settings.Urns") + "##glance",        &settings->navGlanceEntContUrn },
                         { LocalizationManager::Get("Settings.Coffins") + "##glance",     &settings->navGlanceEntContCoffin },
                         { LocalizationManager::Get("Settings.Strongboxes") + "##glance", &settings->navGlanceEntContStrongbox },
+                        { LocalizationManager::Get("Settings.OtherContainers") + "##glance", &settings->navGlanceEntContOther },
                     };
-                    CheckboxFlow(items, 6);
+                    CheckboxFlow(items, 7);
                 }
                 SectionLabel(LocalizationManager::Get("Settings.LooseLoot").c_str());
                 {
@@ -1031,8 +1035,9 @@ namespace SettingsMenu {
                         { LocalizationManager::Get("Settings.Urns") + "##inspect",        &settings->navInspectEntContUrn },
                         { LocalizationManager::Get("Settings.Coffins") + "##inspect",     &settings->navInspectEntContCoffin },
                         { LocalizationManager::Get("Settings.Strongboxes") + "##inspect", &settings->navInspectEntContStrongbox },
+                        { LocalizationManager::Get("Settings.OtherContainers") + "##inspect", &settings->navInspectEntContOther },
                     };
-                    CheckboxFlow(items, 6);
+                    CheckboxFlow(items, 7);
                 }
                 SectionLabel(LocalizationManager::Get("Settings.LooseLoot").c_str());
                 {

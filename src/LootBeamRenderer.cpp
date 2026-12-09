@@ -33,6 +33,12 @@ namespace {
     std::unordered_set<RE::FormID> g_lootedHolders;
     std::unordered_set<RE::FormID> g_inspectedHolders;
 
+    struct HolderLootEntry {
+        LootBeamRenderer::HolderLoot state;
+        std::chrono::steady_clock::time_point checkedAt;
+    };
+    std::unordered_map<RE::FormID, HolderLootEntry> g_holderLootCache;
+
     using Clock = std::chrono::steady_clock;
     constexpr float kFreshKillDelaySeconds = 5.0f;
     std::mutex g_freshKillMutex;
@@ -309,7 +315,7 @@ namespace {
             default:
                 if (s->lootBeamPerfLog &&
                     a_cat == EntityMarkerSource::Category::Container &&
-                    a_sub == Sub::None) {
+                    a_sub == Sub::ContOther) {
                     auto* base = a_ref.GetBaseObject();
                     auto* model = base ? base->As<RE::TESModel>() : nullptr;
                     const char* path = model ? model->GetModel() : nullptr;
@@ -818,6 +824,36 @@ void LootBeamRenderer::MarkInspectedHolder() {
     if (inserted && perfLog) {
         SKSE::log::info("LootBeam MARK [INSPECTED]: holder={:08X}", holder->GetFormID());
     }
+}
+
+LootBeamRenderer::HolderLoot LootBeamRenderer::GetHolderLoot(RE::FormID a_formID) {
+    constexpr auto kRecheck = std::chrono::seconds(1);
+    const auto now = Clock::now();
+    if (const auto it = g_holderLootCache.find(a_formID);
+        it != g_holderLootCache.end() && now - it->second.checkedAt < kRecheck) {
+        return it->second.state;
+    }
+
+    HolderLoot state = HolderLoot::Untouched;
+    if (auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_formID)) {
+        auto* base = ref->GetBaseObject();
+        const bool unopenedChest = base && base->Is(RE::FormType::Container) &&
+                                   !ref->extraList.HasType<RE::ExtraContainerChanges>();
+        if (!unopenedChest) {
+            if (!HasActualLoot(*ref)) {
+                state = HolderLoot::Empty;
+            } else {
+                const auto holderID = GetLootHolderID(a_formID);
+                std::scoped_lock lock(g_lootedHoldersMutex);
+                const bool touched = g_lootedHolders.contains(a_formID) || g_lootedHolders.contains(holderID) ||
+                                     g_inspectedHolders.contains(a_formID) || g_inspectedHolders.contains(holderID);
+                if (touched) state = HolderLoot::Searched;
+            }
+        }
+    }
+    if (g_holderLootCache.size() > 4096) g_holderLootCache.clear();
+    g_holderLootCache[a_formID] = { state, now };
+    return state;
 }
 
 void LootBeamRenderer::ClearFreshKillDelays() {

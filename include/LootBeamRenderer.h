@@ -23,6 +23,9 @@ public:
     void ClearActivationFade();
     void Draw();
 
+    enum class HolderLoot { Untouched, Searched, Empty };
+    static HolderLoot GetHolderLoot(RE::FormID a_formID);
+
     static bool IsVisible() { return GetSingleton()->_visible.load(); }
     static void ToggleVisible() {
         auto* inst = GetSingleton();

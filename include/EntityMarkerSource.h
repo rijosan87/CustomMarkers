@@ -28,6 +28,7 @@ namespace EntityMarkerSource {
         LootSpellTome,
         LootOreVein,
         LootCoinPurse,
+        ContOther,
     };
 
     struct EntityMarker {

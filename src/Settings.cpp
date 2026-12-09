@@ -119,6 +119,7 @@ namespace {
         a_ini.SetLongValue(kSection, "Urns", a_settings.localLegendUrns ? 1L : 0L);
         a_ini.SetLongValue(kSection, "Coffins", a_settings.localLegendCoffins ? 1L : 0L);
         a_ini.SetLongValue(kSection, "Strongboxes", a_settings.localLegendStrongboxes ? 1L : 0L);
+        a_ini.SetLongValue(kSection, "OtherContainers", a_settings.localLegendOtherContainers ? 1L : 0L);
         a_ini.SetLongValue(kSection, "Weapons", a_settings.localLegendWeapons ? 1L : 0L);
         a_ini.SetLongValue(kSection, "Ammo", a_settings.localLegendAmmo ? 1L : 0L);
         a_ini.SetLongValue(kSection, "Armor", a_settings.localLegendArmor ? 1L : 0L);
@@ -167,6 +168,9 @@ void Settings::Load() {
 
     pathTrackKey = static_cast<std::int32_t>(ini.GetLongValue("Hotkey", "PathTrackKey", pathTrackKey));
     pathTrackModifier = static_cast<std::int32_t>(ini.GetLongValue("Hotkey", "PathTrackModifier", pathTrackModifier));
+
+    toggleHUDKey = static_cast<std::int32_t>(ini.GetLongValue("Hotkey", "ToggleHUDKey", toggleHUDKey));
+    toggleHUDModifier = static_cast<std::int32_t>(ini.GetLongValue("Hotkey", "ToggleHUDModifier", toggleHUDModifier));
 
     language = ini.GetValue("Localization", "Language", language.c_str());
     lastSeenVersion = ini.GetValue("Menu", "LastSeenVersion", lastSeenVersion.c_str());
@@ -221,6 +225,7 @@ void Settings::Load() {
     localLegendUrns = (ini.GetLongValue("LocalMapLegend", "Urns", localLegendUrns ? 1L : 0L) != 0);
     localLegendCoffins = (ini.GetLongValue("LocalMapLegend", "Coffins", localLegendCoffins ? 1L : 0L) != 0);
     localLegendStrongboxes = (ini.GetLongValue("LocalMapLegend", "Strongboxes", localLegendStrongboxes ? 1L : 0L) != 0);
+    localLegendOtherContainers = (ini.GetLongValue("LocalMapLegend", "OtherContainers", localLegendOtherContainers ? 1L : 0L) != 0);
     localLegendWeapons = (ini.GetLongValue("LocalMapLegend", "Weapons", localLegendWeapons ? 1L : 0L) != 0);
     localLegendAmmo = (ini.GetLongValue("LocalMapLegend", "Ammo", localLegendAmmo ? 1L : 0L) != 0);
     localLegendArmor = (ini.GetLongValue("LocalMapLegend", "Armor", localLegendArmor ? 1L : 0L) != 0);
@@ -311,6 +316,7 @@ void Settings::Load() {
     ReadColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", nullptr, navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     navGlanceLabelShowDistance = (ini.GetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L) != 0);
     navGlanceLabelCombatEnemy = (ini.GetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L) != 0);
+    navGlanceLabelNearbyIndoors = (ini.GetLongValue("NavigationOverlay", "GlanceLabelNearbyIndoors", navGlanceLabelNearbyIndoors ? 1L : 0L) != 0);
     navGlanceLabelShowIcon = (ini.GetLongValue("NavigationOverlay", "GlanceLabelShowIcon", navGlanceLabelShowIcon ? 1L : 0L) != 0);
     navGlanceLabelDistanceUnits = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "GlanceLabelDistanceUnits", navGlanceLabelDistanceUnits)), 0, 1);
     navInspectSizePct = static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectSizePct", navInspectSizePct));
@@ -359,6 +365,7 @@ void Settings::Load() {
     loadEntBool("GlanceEntContUrn",        navGlanceEntContUrn);
     loadEntBool("GlanceEntContCoffin",     navGlanceEntContCoffin);
     loadEntBool("GlanceEntContStrongbox",  navGlanceEntContStrongbox);
+    loadEntBool("GlanceEntContOther",      navGlanceEntContOther);
     loadEntBool("GlanceEntLootWeapon",     navGlanceEntLootWeapon);
     loadEntBool("GlanceEntLootAmmo",       navGlanceEntLootAmmo);
     loadEntBool("GlanceEntLootArmor",      navGlanceEntLootArmor);
@@ -384,6 +391,7 @@ void Settings::Load() {
     loadEntBool("InspectEntContUrn",        navInspectEntContUrn);
     loadEntBool("InspectEntContCoffin",     navInspectEntContCoffin);
     loadEntBool("InspectEntContStrongbox",  navInspectEntContStrongbox);
+    loadEntBool("InspectEntContOther",      navInspectEntContOther);
     loadEntBool("InspectEntLootWeapon",     navInspectEntLootWeapon);
     loadEntBool("InspectEntLootAmmo",       navInspectEntLootAmmo);
     loadEntBool("InspectEntLootArmor",      navInspectEntLootArmor);
@@ -649,6 +657,8 @@ void Settings::Save() {
     ini.SetLongValue("Hotkey", "ListPanelModifier", listPanelModifier);
     ini.SetLongValue("Hotkey", "PathTrackKey", pathTrackKey);
     ini.SetLongValue("Hotkey", "PathTrackModifier", pathTrackModifier);
+    ini.SetLongValue("Hotkey", "ToggleHUDKey", toggleHUDKey);
+    ini.SetLongValue("Hotkey", "ToggleHUDModifier", toggleHUDModifier);
 
     ini.SetValue("Localization", "Language", language.c_str());
     ini.SetValue("Menu", "LastSeenVersion", lastSeenVersion.c_str());
@@ -753,6 +763,7 @@ void Settings::Save() {
     WriteColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L);
+    ini.SetLongValue("NavigationOverlay", "GlanceLabelNearbyIndoors", navGlanceLabelNearbyIndoors ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelShowIcon", navGlanceLabelShowIcon ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelDistanceUnits", navGlanceLabelDistanceUnits);
     ini.SetLongValue("NavigationOverlay", "InspectSizePct", navInspectSizePct);
@@ -795,6 +806,7 @@ void Settings::Save() {
     saveEntBool("GlanceEntContUrn",        navGlanceEntContUrn);
     saveEntBool("GlanceEntContCoffin",     navGlanceEntContCoffin);
     saveEntBool("GlanceEntContStrongbox",  navGlanceEntContStrongbox);
+    saveEntBool("GlanceEntContOther",      navGlanceEntContOther);
     saveEntBool("GlanceEntLootWeapon",     navGlanceEntLootWeapon);
     saveEntBool("GlanceEntLootAmmo",       navGlanceEntLootAmmo);
     saveEntBool("GlanceEntLootArmor",      navGlanceEntLootArmor);
@@ -820,6 +832,7 @@ void Settings::Save() {
     saveEntBool("InspectEntContUrn",        navInspectEntContUrn);
     saveEntBool("InspectEntContCoffin",     navInspectEntContCoffin);
     saveEntBool("InspectEntContStrongbox",  navInspectEntContStrongbox);
+    saveEntBool("InspectEntContOther",      navInspectEntContOther);
     saveEntBool("InspectEntLootWeapon",     navInspectEntLootWeapon);
     saveEntBool("InspectEntLootAmmo",       navInspectEntLootAmmo);
     saveEntBool("InspectEntLootArmor",      navInspectEntLootArmor);
