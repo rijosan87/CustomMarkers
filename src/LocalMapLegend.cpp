@@ -6,12 +6,16 @@
 #include "LocalMapRenderer.h"
 #include "MapDrawHelpers.h"
 #include "MapTheme.h"
+#include "PanelStyle.h"
 #include "Settings.h"
 #include "TextureManager.h"
 #include "UIScale.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <vector>
 
 namespace {
     using LocalMapLegend::Row;
@@ -65,9 +69,32 @@ namespace {
     constexpr float kActorDotFrac = 0.28f;
     constexpr float kDiscIconFrac = 0.8f;
     constexpr float kHeadingTextFrac = 0.85f;
+    constexpr float kHeadingTrackFrac = 0.12f;
+    constexpr float kHeadingMinShrink = 0.8f;
     constexpr float kExpandedWidthEm = 12.0f;
+    constexpr float kMinLabelWidthEm = 6.0f;
+    constexpr float kCountTextFrac = 0.65f;
+    constexpr int kMaxShownCount = 99;
 
     bool g_mouseOver = false;
+
+    struct HitAreas {
+        bool                visible = false;
+        ImVec4              window{};
+        ImVec4              header{};
+        std::vector<ImVec4> rows;
+    };
+    std::mutex g_hitMutex;
+    HitAreas   g_hitAreas;
+
+    constexpr int    kNoAction     = -1;
+    constexpr int    kHeaderAction = -2;
+    std::atomic<int> g_pendingAction{ kNoAction };
+
+    void PublishHitAreas(HitAreas a_areas) {
+        std::scoped_lock lock{ g_hitMutex };
+        g_hitAreas = std::move(a_areas);
+    }
 
     bool  g_headerPressed = false;
     ImVec2 g_headerPressPos{};
@@ -75,17 +102,49 @@ namespace {
     bool  g_windowPressed = false;
     ImVec2 g_windowPressPos{};
 
-    void DrawFadingUnderline(ImDrawList* a_dl, float a_left, float a_right, float a_y, std::uint8_t a_alpha) {
-        if (a_right <= a_left) return;
-        const float fadeW = (std::min)(UIScale::Px(18.0f), (a_right - a_left) * 0.25f);
-        const float bottom = a_y + UIScale::Px(1.0f);
-        const ImU32 lineColor = IM_COL32(130, 130, 130, a_alpha);
-        const ImU32 lineClear = IM_COL32(130, 130, 130, 0);
-        a_dl->AddRectFilledMultiColor(ImVec2(a_left, a_y), ImVec2(a_left + fadeW, bottom),
-                                      lineClear, lineColor, lineColor, lineClear);
-        a_dl->AddRectFilled(ImVec2(a_left + fadeW, a_y), ImVec2(a_right - fadeW, bottom), lineColor);
-        a_dl->AddRectFilledMultiColor(ImVec2(a_right - fadeW, a_y), ImVec2(a_right, bottom),
-                                      lineColor, lineClear, lineClear, lineColor);
+    std::string ToHeadingCaps(std::string a_text) {
+        for (char& c : a_text) {
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        }
+        return a_text;
+    }
+
+    void DrawGroupHeading(ImDrawList* a_dl, ImFont* a_font, float a_fontSize, ImVec2 a_pos, float a_rowWidth,
+                          bool a_spacedCaps, ImU32 a_col, const std::string& a_label) {
+        const std::string text = a_spacedCaps ? ToHeadingCaps(a_label) : a_label;
+        const auto measure = [&](float a_size) {
+            return MapDraw::DrawTrackedText(nullptr, a_font, a_size, ImVec2(), a_spacedCaps ? a_size * kHeadingTrackFrac : 0.0f, 0, text);
+        };
+        const float lineGap  = UIScale::Px(8.0f);
+        const float minLineW = UIScale::Px(24.0f);
+
+        float size = a_fontSize;
+        float textW = measure(size);
+        const float roomForText = a_rowWidth - lineGap - minLineW;
+        if (textW > roomForText) {
+            size = std::floor(a_fontSize * (std::max)(kHeadingMinShrink, roomForText / textW));
+            textW = measure(size);
+        }
+        if (textW > a_rowWidth) {
+            size *= a_rowWidth / textW;
+            textW = measure(size);
+        }
+
+        const float textY = a_pos.y + (a_fontSize - size) * 0.5f;
+        MapDraw::DrawTrackedText(a_dl, a_font, size, ImVec2(a_pos.x, textY),
+                                 a_spacedCaps ? size * kHeadingTrackFrac : 0.0f, a_col, text);
+
+        const float lineLeft  = std::floor(a_pos.x + textW + lineGap);
+        const float lineRight = std::floor(a_pos.x + a_rowWidth);
+        if (lineRight - lineLeft < minLineW) return;
+        const float lineTop    = std::floor(a_pos.y + a_fontSize * 0.5f);
+        const float lineBottom = lineTop + (std::max)(1.0f, std::round(UIScale::Px(1.0f)));
+        const float fadeStart  = std::floor(lineLeft + (lineRight - lineLeft) * 0.6f);
+        const ImU32 lineCol    = MapDraw::WithAlpha(a_col, 0.55f);
+        const ImU32 lineClear  = MapDraw::WithAlpha(a_col, 0.0f);
+        a_dl->AddRectFilled(ImVec2(lineLeft, lineTop), ImVec2(fadeStart, lineBottom), lineCol);
+        a_dl->AddRectFilledMultiColor(ImVec2(fadeStart, lineTop), ImVec2(lineRight, lineBottom),
+                                      lineCol, lineClear, lineClear, lineCol);
     }
 
     void StoreWindowPosition(const ImVec2& a_pos) {
@@ -165,11 +224,28 @@ namespace LocalMapLegend {
 
     bool IsMouseOver() { return g_mouseOver; }
 
+    bool TryControllerActivate(float a_x, float a_y) {
+        const auto contains = [&](const ImVec4& r) { return a_x >= r.x && a_x <= r.z && a_y >= r.y && a_y <= r.w; };
+        std::scoped_lock lock{ g_hitMutex };
+        if (!g_hitAreas.visible || !contains(g_hitAreas.window)) return false;
+
+        int action = contains(g_hitAreas.header) ? kHeaderAction : kNoAction;
+        for (std::size_t i = 0; action == kNoAction && i < g_hitAreas.rows.size(); ++i) {
+            if (contains(g_hitAreas.rows[i])) action = static_cast<int>(i);
+        }
+        if (action != kNoAction) g_pendingAction.store(action);
+        if (Settings::GetSingleton()->inputVerboseLog) {
+            logger::info("[InputVerbose] controller_map_A target=local_legend action={}", action);
+        }
+        return true;
+    }
+
     void Draw(const Counts& a_counts, ImVec2 a_anchor) {
         auto* settings = Settings::GetSingleton();
 
         if (!settings->localLegendShown) {
             g_mouseOver = false;
+            PublishHitAreas({});
             return;
         }
 
@@ -188,57 +264,53 @@ namespace LocalMapLegend {
             ImGui::SetNextWindowPos(a_anchor, ImGuiCond_FirstUseEver);
         }
 
+        const bool collapsed = settings->localLegendCollapsed;
+        const ImVec2 padding = collapsed ? ImVec2(UIScale::Px(14.0f), UIScale::Px(12.0f))
+                                         : ImVec2(UIScale::Px(26.0f), UIScale::Px(26.0f));
+
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Text,
                               ImVec4(settings->bodyColorR / 255.0f, settings->bodyColorG / 255.0f,
                                      settings->bodyColorB / 255.0f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(UIScale::Px(14.0f), UIScale::Px(12.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,   ImVec2(UIScale::Px(8.0f),  UIScale::Px(2.0f)));
 
         if (ImGui::Begin("Local Map Legend", nullptr,
                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
                          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar |
                          ImGuiWindowFlags_NoScrollWithMouse)) {
-            ImGui::SetWindowFontScale(effectiveBodyScale);
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * effectiveBodyScale);
 
             const ImVec2 wPos  = ImGui::GetWindowPos();
             const ImVec2 wSize = ImGui::GetWindowSize();
-            const bool collapsed = settings->localLegendCollapsed;
+            const int  controllerAction = g_pendingAction.exchange(kNoAction);
+            HitAreas   hitAreas;
 
-            using LegendBg = Settings::LegendBg;
-            const auto bgMode = static_cast<LegendBg>(settings->legendBgMode);
-            const bool ownColors = bgMode == LegendBg::OwnColor;
-            const ImU32 cardBg = ownColors ? IM_COL32(settings->legendBgR, settings->legendBgG,
-                                                      settings->legendBgB, settings->legendBgA)
-                                           : settings->BgCol();
-            const ImU32 cardBorder = ownColors ? IM_COL32(settings->legendBorderR, settings->legendBorderG,
-                                                          settings->legendBorderB, settings->legendBorderA)
-                                               : settings->BorderCol();
-            if (bgMode != LegendBg::None && wSize.x > 1.0f && wSize.y > 1.0f) {
-                ImDrawList* cardDl = ImGui::GetWindowDrawList();
-                cardDl->PushClipRectFullScreen();
-                MapDraw::DrawPanelCard(cardDl, wPos, ImVec2(wPos.x + wSize.x, wPos.y + wSize.y),
-                                       cardBg, cardBorder, 1.0f, geometryScale);
-                cardDl->PopClipRect();
+            const PanelStyle::Look look = PanelStyle::Current();
+            if (wSize.x > 1.0f && wSize.y > 1.0f) {
+                const ImVec2 wMax(wPos.x + wSize.x, wPos.y + wSize.y);
+                PanelStyle::DrawBackground(ImGui::GetWindowDrawList(), look, wPos, wMax, wPos, wMax,
+                                           collapsed ? 0.0f : 1.0f, 1.0f, geometryScale);
             }
 
             ImDrawList* dl = ImGui::GetWindowDrawList();
             ImFont* defaultFont = ImGui::GetFont();
-            const float baseFS = defaultFont ? defaultFont->FontSize : ImGui::GetFontSize();
+            const float baseFS = defaultFont ? defaultFont->LegacySize : ImGui::GetFontSize();
             const float logicalBodyFS = baseFS * bodyScale;
             const float fs = ImGui::GetFontSize();
 
-            const std::string title = LocalizationManager::Get("LocalMapLegend.Title");
+            std::string title = LocalizationManager::Get("LocalMapLegend.Title");
+            const bool spacedTitle = FontManager::GetSingleton()->HeadingUsesSpacedCaps();
+            if (spacedTitle) title = ToHeadingCaps(title);
             ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
-            if (titleFont) ImGui::PushFont(titleFont);
-            ImGui::SetWindowFontScale(effectiveTitleScale);
+            const float titleBaseFS = titleFont ? titleFont->LegacySize : baseFS;
+            ImGui::PushFont(titleFont, titleBaseFS * effectiveTitleScale);
             const float titleFs = ImGui::GetFontSize();
-            const float titleW = ImGui::CalcTextSize(title.c_str()).x;
-            if (titleFont) ImGui::PopFont();
-            ImGui::SetWindowFontScale(effectiveBodyScale);
+            const float titleTrack = spacedTitle ? std::floor(titleFs * 0.15f) : 0.0f;
+            const float titleW = MapDraw::DrawTrackedText(nullptr, ImGui::GetFont(), titleFs, ImVec2(), titleTrack, 0, title);
+            ImGui::PopFont();
 
             const float btnSz = std::floor(logicalBodyFS * 1.35f * geometryScale);
             const float iconScale = static_cast<float>(std::clamp(settings->legendIconSizePct, 50, 400)) / 100.0f;
@@ -246,42 +318,38 @@ namespace LocalMapLegend {
             const float gap = UIScale::Px(8.0f);
             const float rowPadY = UIScale::Px(1.0f);
             const float rowH = (std::max)(fs, iconSz) + rowPadY * 2.0f;
-            const float hoverPadX = UIScale::Px(4.0f);
-            const float hoverRounding = UIScale::Px(3.0f);
+            const float hoverPadX = UIScale::Px(5.0f);
+            const float itemGapX = UIScale::Px(14.0f);
+            const float lineGapY = UIScale::Px(2.0f);
             const float discRingW = (std::max)(2.0f, std::floor(iconSz * 0.5f * 0.08f) + 1.0f);
             const ImU32 legendDisc = IM_COL32(settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
             const ImU32 legendRing = IM_COL32(settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
             const bool discRows = settings->legendIconDiscs;
+            const MapDraw::IconEffects iconEffects = MapDraw::LegendIconEffects();
             const float headingFs = fs * kHeadingTextFrac;
             const float headingH = headingFs + UIScale::Px(2.0f);
-            const float headingGapY = UIScale::Px(2.0f);
+            const float headingGapY = UIScale::Px(4.0f);
 
             constexpr std::size_t kRowCount = static_cast<std::size_t>(Row::kCount);
-            std::array<std::string, kRowCount> labels;
-            float maxLabelW = 0.0f;
-            for (std::size_t i = 0; i < kRowCount; ++i) {
-                labels[i] = LocalizationManager::Get(kRows[i].labelKey);
-                if (a_counts[i] > 0) labels[i] += " (" + std::to_string(a_counts[i]) + ")";
-                maxLabelW = (std::max)(maxLabelW, ImGui::CalcTextSize(labels[i].c_str()).x);
-            }
             const float headerW = titleW + gap + btnSz;
-            const float expandedW = iconSz + gap + maxLabelW;
-            const float fixedW = fs * kExpandedWidthEm;
-            const float rowW = collapsed ? headerW : (std::max)({ fixedW, headerW, expandedW });
+            const float expandedW = (std::max)(fs * kExpandedWidthEm, iconSz + gap + fs * kMinLabelWidthEm);
+            const float rowW = std::floor(collapsed ? headerW : (std::max)(expandedW, headerW));
+            const float maxLabelW = rowW - iconSz - gap;
 
             {
                 const ImVec2 hMin = ImGui::GetCursorScreenPos();
                 const float hH = (std::max)(btnSz, titleFs);
 
-                if (bgMode == LegendBg::None) {
-                    const float bandBottom = hMin.y + hH + UIScale::Px(8.0f);
-                    MapDraw::DrawPanelCard(dl, wPos, ImVec2(wPos.x + wSize.x, bandBottom),
-                                           settings->BgCol(), settings->BorderCol(), 1.0f, geometryScale);
-                }
+                const bool gilded = !collapsed && look.background == Settings::PanelBg::Gilded;
+                ID3D11ShaderResourceView* ruleSrv = collapsed || gilded ? nullptr : TextureManager::GetIconByName("legend_rule");
+                const float ruleGap = UIScale::Px(4.0f);
+                const float ruleH = gilded ? UIScale::Px(3.0f) : std::floor(rowW * 70.0f / 716.0f);
+                const float ruleSpace = ruleSrv || gilded ? ruleGap + ruleH : (collapsed ? 0.0f : UIScale::Px(2.0f));
 
                 const float hdrPad = UIScale::Px(4.0f);
                 const ImVec2 hdrMin(hMin.x - hdrPad, hMin.y - hdrPad);
                 const ImVec2 hdrMax(hMin.x + rowW + hdrPad, hMin.y + hH + hdrPad);
+                hitAreas.header = ImVec4(hdrMin.x, hdrMin.y, hdrMax.x, hdrMax.y);
                 const bool headerHover = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(hdrMin, hdrMax, false);
                 if (headerHover) MapDraw::MarkCursorHot();
 
@@ -297,7 +365,7 @@ namespace LocalMapLegend {
                     headerClicked = dx * dx + dy * dy <= kClickSlopPx * kClickSlopPx;
                     g_headerPressed = false;
                 }
-                if (headerClicked) {
+                if (headerClicked || controllerAction == kHeaderAction) {
                     settings->localLegendCollapsed = !settings->localLegendCollapsed;
                     settings->SaveLocalMapLegend();
                 }
@@ -306,94 +374,136 @@ namespace LocalMapLegend {
                     MapDraw::DrawSoftStrip(dl, hdrMin, hdrMax, settings->HighlightCol());
                 }
 
-                const float btnX = hMin.x + rowW - btnSz;
+                const float collapsedShiftX = collapsed ? std::round(btnSz * 0.08f) : 0.0f;
+                const float btnX = hMin.x + rowW - btnSz + collapsedShiftX;
                 const float btnY = hMin.y + (hH - btnSz) * 0.5f;
-                MapDraw::DrawChevronHandle(dl, ImVec2(btnX + btnSz * 0.5f, btnY + btnSz * 0.5f), btnSz,
+                PanelStyle::DrawChevron(dl, ImVec2(btnX + btnSz * 0.5f, btnY + btnSz * 0.5f), btnSz,
                                            collapsed ? 0.0f : IM_PI,
-                                           headerHover ? settings->BodyColHover() : settings->TitleCol());
-                if (settings->listPanelKey > 0) {
+                                        headerHover ? settings->PanelBodyColHover() : settings->PanelTitleCol(), geometryScale);
+                if (settings->listPanelKey > 0 && (headerHover || !collapsed)) {
                     const std::string bind = InputHandler::FormatHotkeyWithModifier(
                         settings->listPanelKey, settings->listPanelModifier);
                     MapDraw::DrawKeyPlate(dl, defaultFont, std::floor(fs * 0.7f),
                                           ImVec2(btnX + btnSz * 0.5f, btnY + btnSz * 0.5f), btnSz * 0.5f, UIScale::Px(2.0f),
-                                          bind.c_str(), MapDraw::WithAlpha(settings->TitleCol(), 0.55f), settings->BodyCol());
+                                          bind.c_str(), MapDraw::WithAlpha(settings->PanelTitleCol(), 0.55f), settings->PanelBodyCol());
                 }
 
-                if (titleFont) ImGui::PushFont(titleFont);
-                ImGui::SetWindowFontScale(effectiveTitleScale);
-                MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), titleFs,
-                                          ImVec2(hMin.x, hMin.y + (hH - titleFs) * 0.5f),
-                                          settings->TitleCol(), title.c_str());
-                if (titleFont) ImGui::PopFont();
-                ImGui::SetWindowFontScale(effectiveBodyScale);
+                ImGui::PushFont(titleFont, titleBaseFS * effectiveTitleScale);
+                const float maxTitleX = btnX - UIScale::Px(6.0f) - titleW;
+                const float titleX = gilded ? hMin.x : (std::max)(hMin.x + collapsedShiftX, (std::min)(hMin.x + (rowW - titleW) * 0.5f, maxTitleX));
+                const float capsDropY = collapsed && spacedTitle ? std::round(titleFs * 0.06f) : 0.0f;
+                MapDraw::DrawTrackedText(dl, ImGui::GetFont(), titleFs, ImVec2(titleX, hMin.y + (hH - titleFs) * 0.5f + capsDropY),
+                                         titleTrack, settings->PanelTitleCol(), title);
+                ImGui::PopFont();
+
+                if (gilded) {
+                    PanelStyle::DrawHeadingRule(dl, look, hMin.x, hMin.x + rowW, hMin.y + hH + ruleGap + ruleH * 0.5f, 1.0f, geometryScale);
+                } else if (ruleSrv) {
+                    const float ruleY = std::floor(hMin.y + hH + ruleGap);
+                    dl->AddImage(reinterpret_cast<ImTextureID>(ruleSrv), ImVec2(hMin.x, ruleY),
+                                 ImVec2(hMin.x + rowW, ruleY + ruleH), ImVec2(0, 0), ImVec2(1, 1), settings->PanelTitleCol());
+                }
 
                 ImGui::SetCursorScreenPos(ImVec2(hMin.x, hMin.y + hH));
-                ImGui::Dummy(ImVec2(rowW, UIScale::Px(2.0f)));
+                ImGui::Dummy(ImVec2(rowW, ruleSpace));
             }
 
             if (!collapsed) {
-                ImGui::Separator();
-                const ImVec2 sepMin = ImGui::GetItemRectMin();
-                const ImVec2 sepMax = ImGui::GetItemRectMax();
-                DrawFadingUnderline(dl, sepMin.x, sepMin.x + rowW, (sepMin.y + sepMax.y) * 0.5f, 110);
                 ImGui::Spacing();
 
                 ImGuiRenderer::BeginSmallIconSampler(dl);
+                const ImVec2 flowStart = ImGui::GetCursorScreenPos();
+                ImVec2 pen = flowStart;
+                float lineH = 0.0f;
                 for (std::size_t i = 0; i < kRowCount; ++i) {
                     const RowDef& def = kRows[i];
 
                     if (def.headingKey) {
-                        if (i > 0) ImGui::Dummy(ImVec2(rowW, headingGapY));
-                        const ImVec2 headMin = ImGui::GetCursorScreenPos();
+                        if (i > 0) pen.y += lineH + lineGapY + headingGapY;
+                        const ImVec2 headMin(flowStart.x, pen.y);
+                        ImGui::SetCursorScreenPos(headMin);
                         ImGui::Dummy(ImVec2(rowW, headingH));
-                        MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), headingFs, headMin,
-                                                  MapTheme::kMutedText,
-                                                  LocalizationManager::Get(def.headingKey).c_str());
-                        DrawFadingUnderline(dl, headMin.x, headMin.x + rowW, headMin.y + headingH - UIScale::Px(1.0f), 90);
+                        DrawGroupHeading(dl, titleFont ? titleFont : defaultFont, headingFs, headMin, rowW, spacedTitle,
+                                         settings->PanelTitleCol(), LocalizationManager::Get(def.headingKey));
+                        pen = ImVec2(flowStart.x, headMin.y + headingH + lineGapY);
+                        lineH = 0.0f;
+                    }
+
+                    const std::string label = LocalizationManager::Get(def.labelKey);
+                    ImVec2 labelSize = ImGui::CalcTextSize(label.c_str());
+                    float labelWrapW = 0.0f;
+                    if (labelSize.x > maxLabelW) {
+                        labelWrapW = maxLabelW;
+                        labelSize = ImGui::CalcTextSize(label.c_str(), nullptr, false, labelWrapW);
+                    }
+                    const float itemW = (std::min)(std::ceil(iconSz + gap + labelSize.x), rowW);
+                    const float itemH = rowH + (std::max)(0.0f, labelSize.y - fs);
+
+                    if (pen.x > flowStart.x && pen.x + itemW > flowStart.x + rowW) {
+                        pen.x = flowStart.x;
+                        pen.y += lineH + lineGapY;
+                        lineH = 0.0f;
                     }
 
                     const bool on = settings->*def.shown;
-                    const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+                    const ImVec2 itemMin = pen;
+                    const ImVec2 itemMax(itemMin.x + itemW, itemMin.y + itemH);
+                    pen.x += itemW + itemGapX;
+                    lineH = (std::max)(lineH, itemH);
+
+                    hitAreas.rows.emplace_back(itemMin.x, itemMin.y, itemMax.x, itemMax.y);
 
                     ImGui::PushID(static_cast<int>(i));
-                    const bool clicked = ImGui::InvisibleButton("##row", ImVec2(rowW, rowH));
+                    ImGui::SetCursorScreenPos(itemMin);
+                    const bool clicked = ImGui::InvisibleButton("##item", ImVec2(itemW, itemH));
                     const bool hovered = ImGui::IsItemHovered();
                     ImGui::PopID();
-                    if (clicked) {
+                    if (clicked || controllerAction == static_cast<int>(i)) {
                         settings->*def.shown = !on;
                         settings->SaveLocalMapLegend();
                         LocalMapRenderer::RequestRescan();
                     }
 
                     const float dim = on ? 1.0f : kHiddenDim;
-                    const ImU32 iconTint = IM_COL32(255, 255, 255, static_cast<int>(255 * dim));
-                    const ImU32 textCol = on ? (hovered ? settings->LegendTextColHover() : settings->LegendTextCol())
+                    const ImU32 iconTint = MapDraw::WithAlpha(MapDraw::PanelIconTint(), dim);
+                    const ImU32 textCol = on ? (hovered ? settings->PanelBodyColHover() : settings->PanelBodyCol())
                                              : MapTheme::kMutedText;
 
                     if (hovered) {
-                        dl->AddRectFilled(ImVec2(rowMin.x - hoverPadX, rowMin.y),
-                                          ImVec2(rowMin.x + rowW + hoverPadX, rowMin.y + rowH),
-                                          settings->HighlightCol(), hoverRounding);
+                        MapDraw::DrawSoftStrip(dl, ImVec2(itemMin.x - hoverPadX, itemMin.y),
+                                               ImVec2(itemMax.x + hoverPadX, itemMax.y), settings->HighlightCol());
                     }
 
-                    const ImVec2 iconCenter(std::floor(rowMin.x + iconSz * 0.5f), std::floor(rowMin.y + rowH * 0.5f));
+                    const ImVec2 iconCenter(std::floor(itemMin.x + iconSz * 0.5f), std::floor(itemMin.y + rowH * 0.5f));
                     ID3D11ShaderResourceView* srv = def.iconName ? TextureManager::GetIconByName(def.iconName) : nullptr;
                     if (discRows) {
                         MapDraw::DrawIconDisc(dl, iconCenter, iconSz * 0.5f, srv, iconTint,
                                               MapDraw::WithAlpha(legendRing, dim), 0, nullptr, 0.0f, kDiscIconFrac,
-                                              MapDraw::WithAlpha(legendDisc, dim), discRingW);
+                                              MapDraw::WithAlpha(legendDisc, dim), discRingW, iconEffects);
                     } else if (srv) {
-                        const auto iconRect = MapDraw::SnapIconRect(rowMin.x + iconSz * 0.5f, rowMin.y + rowH * 0.5f, iconSz);
-                        MapDraw::DrawIconFx(dl, srv, iconRect.min, iconRect.max, iconTint);
+                        const auto iconRect = MapDraw::SnapIconRect(itemMin.x + iconSz * 0.5f, itemMin.y + rowH * 0.5f, iconSz);
+                        MapDraw::DrawIconWithEffects(dl, srv, iconRect.min, iconRect.max, iconTint, iconEffects);
                     }
                     if (!def.iconName) {
                         MapDraw::DrawDotFx(dl, iconCenter, iconSz * kActorDotFrac, MapDraw::WithAlpha(def.dotColor, dim));
                     }
 
+                    if (a_counts[i] > 0) {
+                        const std::string count = a_counts[i] > kMaxShownCount
+                            ? std::to_string(kMaxShownCount) + "+" : std::to_string(a_counts[i]);
+                        MapDraw::DrawKeyPlate(dl, defaultFont, std::floor(fs * kCountTextFrac), iconCenter, iconSz * 0.5f,
+                                              UIScale::Px(1.0f), count.c_str(),
+                                              MapDraw::WithAlpha(settings->PanelTitleCol(), 0.55f * dim),
+                                              on ? settings->PanelTitleCol() : MapTheme::kMutedText,
+                                              UIScale::Px(1.0f));
+                    }
+
                     MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), fs,
-                                              ImVec2(rowMin.x + iconSz + gap, rowMin.y + (rowH - fs) * 0.5f),
-                                              textCol, labels[i].c_str());
+                                              ImVec2(itemMin.x + iconSz + gap, itemMin.y + (rowH - fs) * 0.5f),
+                                              textCol, label.c_str(), nullptr, labelWrapW);
                 }
+                ImGui::SetCursorScreenPos(flowStart);
+                ImGui::Dummy(ImVec2(rowW, pen.y + lineH - flowStart.y));
                 ImGuiRenderer::EndSmallIconSampler(dl);
             }
 
@@ -407,12 +517,16 @@ namespace LocalMapLegend {
             }
 
             g_mouseOver = ImGui::IsMouseHoveringRect(wPos, ImVec2(wPos.x + wSize.x, wPos.y + wSize.y), false);
-            ImGui::SetWindowFontScale(1.0f);
+            hitAreas.visible = true;
+            hitAreas.window  = ImVec4(wPos.x, wPos.y, wPos.x + wSize.x, wPos.y + wSize.y);
+            PublishHitAreas(std::move(hitAreas));
+            ImGui::PopFont();
         } else {
             g_mouseOver = false;
+            PublishHitAreas({});
         }
         ImGui::End();
         ImGui::PopStyleVar(3);
-        ImGui::PopStyleColor(4);
+        ImGui::PopStyleColor(3);
     }
 }

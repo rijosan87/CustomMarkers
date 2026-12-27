@@ -116,6 +116,30 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
 
     MapStatsData out;
 
+    std::map<RE::FormID, HoldStatRow> holdCounts;
+    const auto HoldRowFor = [&holdCounts](RE::BGSLocation* a_hold) -> HoldStatRow& {
+        auto& row = holdCounts[a_hold->GetFormID()];
+        if (row.holdID == 0) {
+            row.holdID = a_hold->GetFormID();
+            const char* name = a_hold->GetFullName();
+            row.name = (name && *name) ? name : "?";
+            if (row.name[0] >= 'a' && row.name[0] <= 'z') row.name[0] = static_cast<char>(row.name[0] - 'a' + 'A');
+            if (auto* capital = HoldBounty::CapitalOf(a_hold)) {
+                const char* capitalName = capital->GetFullName();
+                if (capitalName && *capitalName) row.capital = capitalName;
+            }
+        }
+        return row;
+    };
+
+    const auto CountHoldDungeon = [&HoldRowFor](RE::BGSLocation* a_loc) {
+        if (auto* hold = HoldBounty::HoldOfLocation(a_loc)) {
+            auto& row = HoldRowFor(hold);
+            ++row.dungeonsTotal;
+            if (a_loc->IsCleared()) ++row.dungeonsCleared;
+        }
+    };
+
     int clearableSeen = 0, nullMarker = 0, wrongWorld = 0;
     std::vector<std::string> rejectSamples;
     int rejectTamriel = 0, rejectOther = 0, rejectNullWorld = 0;
@@ -132,6 +156,7 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
                     if (!LocationBelongsToWorld(loc, a_currentWorld)) { ++wrongWorld; continue; }
                     ++out.dungeonsTotal;
                     if (loc->IsCleared()) ++out.dungeonsCleared;
+                    CountHoldDungeon(loc);
                     continue;
                 }
                 if (!InCurrentWorld(locWorld, a_currentWorld)) {
@@ -159,6 +184,7 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
                 }
                 ++out.dungeonsTotal;
                 if (loc->IsCleared()) ++out.dungeonsCleared;
+                CountHoldDungeon(loc);
             }
         }
     }
@@ -188,6 +214,16 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
             if (!extra || !extra->mapData) { ++skipNoExtra; continue; }
             const bool discovered = (extra->mapData->flags.underlying() & 2) != 0;
             if (discovered) ++out.locationsDiscovered; else ++notDiscovered;
+            if (discovered) {
+                if (auto* hold = HoldBounty::ResolveHoldLocation(refr.get())) {
+                    auto& row = HoldRowFor(hold);
+                    ++row.discovered;
+                    const std::uint16_t type = extra->mapData->type.underlying();
+                    auto it = std::ranges::find_if(row.discoveredTypes, [type](const auto& t) { return t.first == type; });
+                    if (it == row.discoveredTypes.end()) row.discoveredTypes.emplace_back(type, 1);
+                    else ++it->second;
+                }
+            }
             ++typeHistogram[extra->mapData->type.underlying()];
             if (IsStandingStoneType(extra->mapData->type.underlying())) {
                 if (discovered) ++out.stonesFound;
@@ -202,6 +238,7 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
             auto* extra = a_ref.extraList.GetByType<RE::ExtraMapMarker>();
             if (extra && extra->mapData) {
                 ++out.locationsTotal;
+                if (auto* hold = HoldBounty::ResolveHoldLocation(&a_ref)) ++HoldRowFor(hold).total;
                 if (IsStandingStoneType(extra->mapData->type.underlying())) {
                     ++out.stonesTotal;
                 }
@@ -212,6 +249,16 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
 
     out.locationsTotal = std::max(out.locationsTotal, out.locationsDiscovered);
     out.stonesTotal    = std::max(out.stonesTotal, out.stonesFound);
+
+    for (auto& [id, row] : holdCounts) {
+        row.total = std::max(row.total, row.discovered);
+        if (row.total == 0) continue;
+        std::ranges::sort(row.discoveredTypes, [](const auto& a, const auto& b) { return a.second > b.second; });
+        out.holds.push_back(std::move(row));
+    }
+    std::ranges::sort(out.holds, [](const HoldStatRow& a, const HoldStatRow& b) {
+        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
 
     if (Settings::GetSingleton()->mapStatsLog) {
         logger::info("[MapStats] world={:08X} markerArraySize={}", curWorldID, arrSizeSeen);
@@ -227,6 +274,10 @@ void MapStats::Refresh(RE::MapMenu* a_menu, RE::TESWorldSpace* a_currentWorld) {
             hist += std::format("{}:{} ", type, count);
         }
         logger::info("[MapStats]   markerTypes {}", hist);
+        for (const auto& h : out.holds) {
+            logger::info("[MapStats]   hold {:08X} {} {}/{} dungeons {}/{} capital '{}'", h.holdID, h.name, h.discovered,
+                         h.total, h.dungeonsCleared, h.dungeonsTotal, h.capital);
+        }
         logger::info("[MapStats]   walkSplit alias={} noHandle={} lookupFail={} "
                      "wrongWorld={} noExtra={} notDiscovered={} counted={}",
                      skipAlias, skipNoHandle, skipLookup, skipWorld,

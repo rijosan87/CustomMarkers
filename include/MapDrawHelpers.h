@@ -186,8 +186,6 @@ namespace MapDraw {
     }
 
     constexpr float kNoteMaxTextW  = 300.0f;
-    constexpr float kHeaderPadX    = 10.0f;
-    constexpr float kHeaderPadY    = 10.0f;
     constexpr float kMinPanelW     = 180.0f;
 
     constexpr float kLabelAlpha = 0.70f;
@@ -203,6 +201,7 @@ namespace MapDraw {
     struct InfoPanelLayout {
         Rect  panel;
         float nameH;      // wrapped note height at the scaled title size (subtitle Y offset)
+        float subGap;
         // Wrap width the note was MEASURED at, in screen pixels. Draw sites must
         // pass this straight to DrawTextShadowed so measurement and drawing agree.
         float noteWrapW;
@@ -210,23 +209,21 @@ namespace MapDraw {
         float padY;
     };
 
-    inline InfoPanelLayout ComputeInfoPanel(float pinX, float pinY, const char* note, ImVec2 disp,
+    inline InfoPanelLayout ComputeInfoPanel(float pinX, float pinY, const char* note, const std::string& subtitle, ImFont* noteFont, ImVec2 disp,
                                             float titleScale = 1.0f, float bodyScale = 1.0f,
                                             float offsetX = 0.0f, float offsetY = 0.0f,
                                             float geometryScale = 1.0f,
                                             float titleWidthScale = 1.0f) {
         geometryScale = (std::max)(geometryScale, 0.01f);
-        const float padX = kHeaderPadX * geometryScale;
-        const float padY = kHeaderPadY * geometryScale;
-        const float minW = kMinPanelW * geometryScale;
-        const float gapY = 2.0f * geometryScale;
+        const bool  minimal = Settings::GetSingleton()->HoverMinimalAtPin();
+        const float padX = (minimal ? 12.0f : 18.0f) * geometryScale;
+        const float padY = (minimal ? 12.0f : 16.0f) * geometryScale;
+        const float minW = minimal ? 0.0f : kMinPanelW * geometryScale;
+        const float gapY = subtitle.empty() ? 0.0f : (minimal ? 2.0f : 12.0f) * geometryScale;
 
         const float wrapW = kNoteMaxTextW * titleWidthScale * geometryScale;
-        ImVec2 nameSize = ImGui::CalcTextSize(note, nullptr, false, wrapW / titleScale);
-        nameSize.x *= titleScale;
-        nameSize.y *= titleScale;
-        const std::string subText = LocalizationManager::Get("Labels.CustomMarker");
-        ImVec2 subSize = ImGui::CalcTextSize(subText.c_str());
+        const ImVec2 nameSize = noteFont->CalcTextSizeA(ImGui::GetFontSize() * titleScale, FLT_MAX, wrapW, note);
+        ImVec2 subSize = subtitle.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(subtitle.c_str());
         subSize.x *= bodyScale;
         subSize.y *= bodyScale;
 
@@ -246,6 +243,7 @@ namespace MapDraw {
         l.panel.mn  = ImVec2(ox, oy);
         l.panel.mx  = ImVec2(ox + panelW, oy + panelH);
         l.nameH     = nameSize.y;
+        l.subGap    = gapY;
         l.noteWrapW = wrapW;
         l.padX      = padX;
         l.padY      = padY;
@@ -323,6 +321,85 @@ namespace MapDraw {
             a_min, ImVec2(a_min.x, a_max.y), topCol, botCol);
     }
 
+    inline void ShadeIconGilded(ImDrawList* dl, int a_firstVertex, const ImVec2& a_min, const ImVec2& a_max, ImU32 a_tint) {
+        const auto Shade = [a_tint](int a_shift, float a_amount) {
+            return static_cast<int>(static_cast<float>((a_tint >> a_shift) & 0xFF) * a_amount);
+        };
+        const ImU32 lit  = LerpColor(a_tint, IM_COL32_WHITE, 0.18f);
+        const ImU32 dark = IM_COL32(Shade(IM_COL32_R_SHIFT, 0.78f), Shade(IM_COL32_G_SHIFT, 0.66f), Shade(IM_COL32_B_SHIFT, 0.52f), 255);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, a_firstVertex, dl->VtxBuffer.Size, a_min, ImVec2(a_min.x, a_max.y), lit, dark);
+    }
+
+    struct IconEffects {
+        bool duotone = false;
+        bool shadow  = false;
+        bool glow    = false;
+        bool gloss   = false;
+        bool gilded  = false;
+    };
+
+    inline IconEffects LegendIconEffects() {
+        const auto* settings = Settings::GetSingleton();
+        return { settings->legendIcon3D, settings->legendIconShadow, settings->legendIconGlow, settings->legendIconGloss,
+                 settings->PanelGilded() };
+    }
+
+    inline ImU32 PanelIconTint(ImU32 a_base = IM_COL32_WHITE) {
+        const auto* settings = Settings::GetSingleton();
+        if (!settings->PanelOwnColors()) return a_base;
+        const ImU32 color    = IM_COL32(settings->panelIconTintR, settings->panelIconTintG, settings->panelIconTintB, 255);
+        return LerpColor(a_base, color, static_cast<float>(settings->panelIconTintA) / 255.0f);
+    }
+
+    inline void DrawRadialGlow(ImDrawList* dl, const ImVec2& a_center, float a_radius, ImU32 a_col) {
+        constexpr int kSegments = 24;
+        const ImU32  clear = a_col & ~IM_COL32_A_MASK;
+        const ImVec2 whiteUv = ImGui::GetFontTexUvWhitePixel();
+        dl->PrimReserve(kSegments * 3, kSegments + 1);
+        const auto first = dl->_VtxCurrentIdx;
+        for (int i = 0; i < kSegments; ++i) {
+            dl->PrimWriteIdx(static_cast<ImDrawIdx>(first));
+            dl->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + i));
+            dl->PrimWriteIdx(static_cast<ImDrawIdx>(first + 1 + (i + 1) % kSegments));
+        }
+        dl->PrimWriteVtx(a_center, whiteUv, a_col);
+        for (int i = 0; i < kSegments; ++i) {
+            const float angle = 2.0f * IM_PI * static_cast<float>(i) / static_cast<float>(kSegments);
+            dl->PrimWriteVtx(ImVec2(a_center.x + std::cos(angle) * a_radius, a_center.y + std::sin(angle) * a_radius),
+                             whiteUv, clear);
+        }
+    }
+
+    inline void DrawIconWithEffects(ImDrawList* dl, ID3D11ShaderResourceView* a_tex, const ImVec2& a_min,
+                                    const ImVec2& a_max, ImU32 a_tint, const IconEffects& a_effects,
+                                    ImU32 a_glowCol = 0) {
+        if (!dl || !a_tex) return;
+        const float tintAlpha = static_cast<float>((a_tint >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+        const float width  = a_max.x - a_min.x;
+        const float height = a_max.y - a_min.y;
+
+        if (a_effects.glow) {
+            constexpr float kGlowAlpha = 0.38f;
+            constexpr float kGlowReach = 0.68f;
+            DrawRadialGlow(dl, ImVec2(a_min.x + width * 0.5f, a_min.y + height * 0.5f), (std::max)(width, height) * kGlowReach,
+                           WithAlpha(a_glowCol != 0 ? a_glowCol : Settings::GetSingleton()->PanelTitleCol(), kGlowAlpha * tintAlpha));
+        }
+
+        DrawIconFx(dl, a_tex, a_min, a_max, a_tint, a_effects.shadow, a_effects.duotone);
+
+        if (a_effects.gilded && !a_effects.duotone && tintAlpha > 0.0f) {
+            constexpr int kIconVertices = 4;
+            ShadeIconGilded(dl, dl->VtxBuffer.Size - kIconVertices, a_min, a_max, a_tint);
+        }
+
+        if (a_effects.gloss) {
+            constexpr float kGlossHeight = 0.45f;
+            dl->AddImage(reinterpret_cast<ImTextureID>(a_tex), a_min, ImVec2(a_max.x, a_min.y + height * kGlossHeight),
+                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, kGlossHeight),
+                         IM_COL32(255, 255, 255, static_cast<int>(45.0f * tintAlpha)));
+        }
+    }
+
     inline void DrawTextShadowed(ImDrawList* dl, ImFont* font, float fontSize,
                                  const ImVec2& pos, ImU32 col, const char* txt,
                                  const char* txtEnd = nullptr, float wrapWidth = 0.0f) {
@@ -352,7 +429,7 @@ namespace MapDraw {
 
         // Snap the ANCHOR, then build every copy off it with whole-pixel deltas.
         const ImVec2 tp(std::floor(pos.x), std::floor(pos.y));
-        const float sScale = std::clamp(fontSize / font->FontSize, 0.35f, 1.0f);
+        const float sScale = std::clamp(fontSize / font->LegacySize, 0.35f, 1.0f);
         const float off    = std::max(1.0f, std::floor(2.0f * sScale));
         const ImVec2 sc(tp.x + off, tp.y + off);
 
@@ -361,7 +438,7 @@ namespace MapDraw {
                         txt, txtEnd, wrapWidth);
             static constexpr float kSpread[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
             for (const auto& d : kSpread) {
-                dl->AddText(font, fontSize, ImVec2(sc.x + d[0] * off, sc.y + d[1] * off),
+                dl->AddText(font, fontSize, ImVec2(sc.x + d[0], sc.y + d[1]),
                             IM_COL32(0, 0, 0, static_cast<int>(55 * shadowScale)), txt, txtEnd, wrapWidth);
             }
         }
@@ -437,21 +514,23 @@ namespace MapDraw {
             dl->AddRect(min, max, FadeAlpha(IM_COL32(
                 settings->navEntityIconBorderR, settings->navEntityIconBorderG,
                 settings->navEntityIconBorderB, settings->navEntityIconBorderA), alpha),
-                        rounding, 0, UIScale::Px(1.0f));
+                        rounding, UIScale::Px(1.0f));
         }
     }
 
     inline void DrawPanelCard(ImDrawList* dl, const ImVec2& bMin, const ImVec2& bMax,
                               ImU32 bgCol, ImU32 borderCol, float alpha = 1.0f,
-                              float geometryScale = 1.0f, bool allowBorder = true) {
+                              float geometryScale = 1.0f) {
         if (!dl || alpha <= 0.0f) return;
         const auto* s = Settings::GetSingleton();
         geometryScale = (std::max)(geometryScale, 0.01f);
         const float r = MapTheme::kPanelRounding * geometryScale;
         const float borderW = MapTheme::kPanelBorderW * geometryScale;
 
-        // 1) Soft drop shadow: stacked offset rects fake blur and anchor the card.
-        if (s->bgShadow) {
+        const float fillFrac   = static_cast<float>((bgCol >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+        const float borderFrac = static_cast<float>((borderCol >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+
+        if (s->bgShadow && fillFrac > 0.0f) {
             for (int i = 2; i >= 1; --i) {
                 const float grow = static_cast<float>(i) * geometryScale;
                 dl->AddRectFilled(
@@ -459,7 +538,7 @@ namespace MapDraw {
                            bMin.y - grow + 1.0f * geometryScale),
                     ImVec2(bMax.x + grow + 0.5f * geometryScale,
                            bMax.y + grow + 1.0f * geometryScale),
-                    IM_COL32(0, 0, 0, static_cast<int>(28.0f * alpha)),
+                    IM_COL32(0, 0, 0, static_cast<int>(28.0f * alpha * fillFrac)),
                     r + grow);
             }
         }
@@ -493,7 +572,7 @@ namespace MapDraw {
                 ImVec2(bMin.x + 1.5f * geometryScale, bMin.y + 1.5f * geometryScale),
                 ImVec2(bMax.x - 1.5f * geometryScale, bMax.y - 1.5f * geometryScale),
                 IM_COL32(0, 0, 0, static_cast<int>(45.0f * alpha)),
-                (std::max)(r - 1.0f * geometryScale, 0.0f), 0, 3.0f * geometryScale);
+                (std::max)(r - 1.0f * geometryScale, 0.0f), 3.0f * geometryScale);
         }
 
         // 4) Top inner highlight: 1px light catch line just inside the top edge.
@@ -505,17 +584,18 @@ namespace MapDraw {
                 IM_COL32(255, 255, 255, static_cast<int>(26.0f * alpha)));
         }
 
-        // 5) Borders: dark outer contour + metallic/accent inner border.
-        if (s->bgBorder && allowBorder) {
+        if (s->bgBorder) {
             const auto bA = static_cast<std::uint8_t>(((borderCol >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
-            dl->AddRect(bMin, bMax, IM_COL32(6, 6, 8, static_cast<int>(220.0f * alpha)),
-                        r, 0, 1.2f * geometryScale);
+            if (bA > 0) {
+                dl->AddRect(bMin, bMax, IM_COL32(6, 6, 8, static_cast<int>(220.0f * alpha * borderFrac)),
+                            r, 1.2f * geometryScale);
+            }
             if (bA > 0) {
                 dl->AddRect(
                     ImVec2(bMin.x + 1.0f * geometryScale, bMin.y + 1.0f * geometryScale),
                     ImVec2(bMax.x - 1.0f * geometryScale, bMax.y - 1.0f * geometryScale),
                     WithAlpha(borderCol, alpha),
-                    (std::max)(r - 1.0f * geometryScale, 0.0f), 0, borderW);
+                    (std::max)(r - 1.0f * geometryScale, 0.0f), borderW);
             }
         }
     }
@@ -1290,7 +1370,7 @@ namespace MapDraw {
             int next = (i + 1) % (kPoints * 2);
             dl->AddTriangleFilled(center, v[i], v[next], fill);
         }
-        dl->AddPolyline(v, kPoints * 2, outline, ImDrawFlags_Closed, stroke);
+        dl->AddPolyline(v, kPoints * 2, outline, stroke, ImDrawFlags_Closed);
     }
 
     inline void DrawWaypointGlyph(ImDrawList* dl, float cx, float cy, float r,
@@ -1406,7 +1486,7 @@ namespace MapDraw {
                 // Border ring so the active pick reads even on image cells.
                 ImDrawList* gridDl = ImGui::GetWindowDrawList();
                 gridDl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-                                ImGui::GetColorU32(ImGuiCol_CheckMark), rounding, 0, borderW);
+                                ImGui::GetColorU32(ImGuiCol_CheckMark), rounding, borderW);
             }
             if (showTooltip && !IsWaypointType(values[i]) && ImGui::IsItemHovered()) {
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * geometryScale, 5.0f * geometryScale));
@@ -1432,15 +1512,16 @@ namespace MapDraw {
     inline void DrawIconDisc(ImDrawList* dl, ImVec2 a_center, float a_radius, ID3D11ShaderResourceView* a_tex,
                              ImU32 a_iconTint, ImU32 a_ringCol, int a_count,
                              ImFont* a_font, float a_plateFS, float a_iconFrac = 0.68f,
-                             ImU32 a_fillCol = MapTheme::kDiscFill, float a_ringW = 0.0f) {
+                             ImU32 a_fillCol = MapTheme::kDiscFill, float a_ringW = 0.0f,
+                             const IconEffects& a_effects = {}, ImU32 a_plateFill = MapTheme::kPlateFill) {
         if (!dl) return;
         dl->AddCircleFilled(a_center, a_radius, a_fillCol);
         const float ringW = a_ringW > 0.0f ? a_ringW : (std::max)(1.0f, std::floor(a_radius * 0.08f));
         dl->AddCircle(a_center, a_radius, a_ringCol, 0, ringW);
         if (a_tex) {
             const float half = std::floor(a_radius * a_iconFrac);
-            DrawIconFx(dl, a_tex, ImVec2(a_center.x - half, a_center.y - half),
-                       ImVec2(a_center.x + half, a_center.y + half), a_iconTint);
+            DrawIconWithEffects(dl, a_tex, ImVec2(a_center.x - half, a_center.y - half),
+                                ImVec2(a_center.x + half, a_center.y + half), a_iconTint, a_effects);
         }
         if (a_count <= 1 || !a_font) return;
 
@@ -1452,7 +1533,7 @@ namespace MapDraw {
         const ImVec2 pMax(std::floor(a_center.x + a_radius + plateW * 0.3f),
                           std::floor(a_center.y + a_radius + plateH * 0.15f));
         const ImVec2 pMin(pMax.x - plateW, pMax.y - plateH);
-        dl->AddRectFilled(pMin, pMax, MapTheme::kPlateFill, 2.0f);
+        dl->AddRectFilled(pMin, pMax, a_plateFill, 2.0f);
         dl->AddRect(pMin, pMax, a_ringCol, 2.0f);
         dl->AddText(a_font, a_plateFS, ImVec2(pMin.x + (plateW - ts.x) * 0.5f, pMin.y), a_iconTint, buf);
     }
@@ -1465,6 +1546,20 @@ namespace MapDraw {
         dl->AddRectFilledMultiColor(ImVec2(solidEnd, a_min.y), a_max, a_col, clear, clear, a_col);
     }
 
+    inline float DrawTrackedText(ImDrawList* dl, ImFont* a_font, float a_size, ImVec2 a_pos, float a_track,
+                                 ImU32 a_col, const std::string& a_text) {
+        float width = 0.0f;
+        for (const char* p = a_text.c_str(); *p;) {
+            unsigned int c = 0;
+            const int len = ImTextCharFromUtf8(&c, p, nullptr);
+            if (len <= 0) break;
+            if (dl) DrawTextShadowed(dl, a_font, a_size, ImVec2(a_pos.x + width, a_pos.y), a_col, p, p + len);
+            width += a_font->CalcTextSizeA(a_size, FLT_MAX, 0.0f, p, p + len).x + a_track;
+            p += len;
+        }
+        return (std::max)(0.0f, width - a_track);
+    }
+
     inline void DrawChevronHandle(ImDrawList* dl, ImVec2 a_center, float a_size, float a_angle, ImU32 a_col) {
         const float half  = a_size * 0.5f;
         const float tipX  = half * 0.35f;
@@ -1475,18 +1570,19 @@ namespace MapDraw {
             return ImVec2(a_center.x + a_x * c - a_y * s, a_center.y + a_x * s + a_y * c);
         };
         const ImVec2 pts[3] = { Turn(armX, -armY), Turn(tipX, 0.0f), Turn(armX, armY) };
-        dl->AddPolyline(pts, 3, a_col, ImDrawFlags_None, (std::max)(1.5f, a_size * 0.12f));
+        dl->AddPolyline(pts, 3, a_col, (std::max)(1.5f, a_size * 0.12f));
     }
 
     inline void DrawKeyPlate(ImDrawList* dl, ImFont* a_font, float a_fontSize, ImVec2 a_center, float a_radius,
-                             float a_pad, const char* a_text, ImU32 a_border, ImU32 a_textCol) {
+                             float a_pad, const char* a_text, ImU32 a_border, ImU32 a_textCol,
+                             float a_extraPadX = 0.0f) {
         if (!dl || !a_font || !a_text || !*a_text) return;
         const ImVec2 size = a_font->CalcTextSizeA(a_fontSize, FLT_MAX, 0.0f, a_text);
-        const ImVec2 kMax(a_center.x + a_radius + a_pad * 2.0f, a_center.y + a_radius + a_pad);
-        const ImVec2 kMin(kMax.x - size.x - a_pad * 2.0f, kMax.y - size.y - a_pad);
+        const ImVec2 kMax(a_center.x + a_radius + a_pad * 2.0f + a_extraPadX, a_center.y + a_radius + a_pad);
+        const ImVec2 kMin(kMax.x - size.x - (a_pad + a_extraPadX) * 2.0f, kMax.y - size.y - a_pad);
         dl->AddRectFilled(kMin, kMax, IM_COL32(16, 14, 11, 235), a_pad);
         dl->AddRect(kMin, kMax, a_border, a_pad);
-        dl->AddText(a_font, a_fontSize, ImVec2(kMin.x + a_pad, kMin.y + a_pad * 0.5f), a_textCol, a_text);
+        dl->AddText(a_font, a_fontSize, ImVec2(kMin.x + a_pad + a_extraPadX, kMin.y + a_pad * 0.5f), a_textCol, a_text);
     }
 
     inline ImVec2 g_cursorReq{ -1.0f, -1.0f };
@@ -1563,7 +1659,7 @@ namespace MapDraw {
             p[i] = ImVec2(mx + base[i].x * s, my + base[i].y * s);
         for (int i = 1; i <= 5; ++i)
             dl->AddTriangleFilled(p[0], p[i], p[i + 1], tint);
-        dl->AddPolyline(p, 7, IM_COL32(0, 0, 0, 255), ImDrawFlags_Closed, 1.4f * resScale);
+        dl->AddPolyline(p, 7, IM_COL32(0, 0, 0, 255), 1.4f * resScale, ImDrawFlags_Closed);
     }
     inline constexpr float kMapPlaneZ = 180000.0f;
 
@@ -1714,7 +1810,7 @@ namespace MapDraw {
             float runAlpha = -1.0f;
             const auto flush = [&]() {
                 if (run.size() >= 2 && runAlpha > 0.0f)
-                    dl->AddPolyline(run.data(), static_cast<int>(run.size()), RouteColorAlpha(a_layerColor, runAlpha), ImDrawFlags_None, a_layerWidth);
+                    dl->AddPolyline(run.data(), static_cast<int>(run.size()), RouteColorAlpha(a_layerColor, runAlpha), a_layerWidth);
                 run.clear();
             };
             for (const auto& st : steps) {
@@ -1768,8 +1864,8 @@ namespace MapDraw {
             const float a = alphaAt(s) * (p.rough ? 0.7f : 1.0f);
             const ImVec2 wing[3] = { left, tip, right };
             const float stroke = std::max(1.5f * a_scale, a_width * 0.7f);
-            dl->AddPolyline(wing, 3, RouteColorAlpha(shadow, a * 0.45f), ImDrawFlags_None, stroke + 1.5f * a_scale);
-            dl->AddPolyline(wing, 3, RouteColorAlpha(a_style.chevron, a), ImDrawFlags_None, stroke);
+            dl->AddPolyline(wing, 3, RouteColorAlpha(shadow, a * 0.45f), stroke + 1.5f * a_scale);
+            dl->AddPolyline(wing, 3, RouteColorAlpha(a_style.chevron, a), stroke);
         }
     }
 

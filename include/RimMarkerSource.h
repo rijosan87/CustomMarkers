@@ -23,6 +23,7 @@ namespace RimMarkerSource {
         bool priority = false;
         std::uint8_t questIcon = 0;
         std::string subtitle;
+        bool sentence = false;
     };
 
     struct Snapshot {

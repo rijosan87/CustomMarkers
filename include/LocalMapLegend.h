@@ -29,4 +29,6 @@ namespace LocalMapLegend {
     void Draw(const Counts& a_counts, ImVec2 a_anchor);
 
     bool IsMouseOver();
+
+    bool TryControllerActivate(float a_x, float a_y);
 }

@@ -34,7 +34,6 @@ namespace {
 
     constexpr double kTargetHoldSec = 0.35;
 
-
     constexpr float kRayStartOffset = 60.0f;
     constexpr float kSelfHitReject  = 80.0f;
     constexpr int   kMaxRayCasts    = 4;
@@ -93,7 +92,6 @@ namespace {
         auto* world = a_cell->GetbhkWorld();
         if (!world) return false;
 
-
         const auto* player = RE::PlayerCharacter::GetSingleton();
         const float scale = RE::bhkWorld::GetWorldScale();
 
@@ -110,7 +108,6 @@ namespace {
         pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
 
         if (!world->PickObject(pick) || !pick.rayOutput.HasHit()) return false;
-
 
             const float hitDist = travelled + length * pick.rayOutput.hitFraction;
             const auto layer = pick.rayOutput.rootCollidable->GetCollisionLayer();
@@ -356,7 +353,7 @@ void LookPinRenderer::Draw() {
     // Text font and size
     ImFont* font = FontManager::GetSingleton()->GetBaseFont();
     if (!font) font = ImGui::GetFont();
-    const float fontSize = font->FontSize * UIScale::Font() *
+    const float fontSize = font->LegacySize * UIScale::Font() *
         std::clamp(settings->bodyScale, 0.5f, 3.0f);
 
     const float labelY = centre.y + reticleRadius + UIScale::Px(8.0f);

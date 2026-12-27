@@ -114,13 +114,10 @@ namespace BackgroundManager {
     void PreloadChosen() {
         const auto started = std::chrono::steady_clock::now();
         const auto* settings = Settings::GetSingleton();
-        if (settings->listPanelUseCustomBg)
-            GetBackground(Type::ListPanel, settings->listPanelBgIndex);
-        if (static_cast<Settings::LegendBg>(settings->legendBgMode) == Settings::LegendBg::Image)
-            GetBackground(Type::ListPanel, settings->legendBgIndex);
-        logger::info("BackgroundManager: preloaded chosen backgrounds list={} legend={} in {:.1f}ms",
-            settings->listPanelUseCustomBg ? settings->listPanelBgIndex : 0,
-            settings->legendBgMode == static_cast<int>(Settings::LegendBg::Image) ? settings->legendBgIndex : 0,
+        const bool usesImage = static_cast<Settings::PanelBg>(settings->panelBgMode) == Settings::PanelBg::Image;
+        if (usesImage) GetBackground(Type::ListPanel, settings->panelBgIndex);
+        logger::info("BackgroundManager: preloaded chosen background panels={} in {:.1f}ms",
+            usesImage ? settings->panelBgIndex : 0,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 

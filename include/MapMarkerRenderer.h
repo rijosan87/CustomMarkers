@@ -17,7 +17,7 @@ bool IsMapFading();
 
 class MapMarkerRenderer {
 public:
-    enum class ListTab : std::int32_t { Overview = 0, Custom, Favorites, Notes, Count };
+    enum class ListTab : std::int32_t { Overview = 0, Custom, Favorites, Notes, Holds, Count };
 
     static MapMarkerRenderer* GetSingleton() {
         static MapMarkerRenderer singleton;
@@ -62,6 +62,8 @@ public:
 
     bool TryHandlePanelClick();
 
+    bool QueueListStickScroll(float a_stickY);
+
     bool TryHandleControllerMapActivation();
 
     enum class ContextKind : std::uint8_t { None, Terrain, Custom, Vanilla, LocalDoor };
@@ -96,9 +98,22 @@ private:
     std::atomic<std::uint32_t> _editButtonTarget{ 0 };   // Edit-Note button under cursor
     std::atomic<bool>          _localMapShown{ false };
     std::atomic<bool>          _showListPanel{ true };  // seeded from Settings::listPanelVisible between map sessions
+    std::atomic<bool>          _listDisc{ false };
+    std::atomic<bool>          _legendStrip{ true };
+    std::atomic<bool>          _legendDisc{ false };
+    bool                       _panelVisitLive = false;
+    std::chrono::steady_clock::time_point _panelRevealAt{};
+    std::atomic<bool>          _panelRevealNow{ false };
+    void  StartPanelVisit();
+    void  ApplyOnOpenStates();
+    std::int32_t _appliedLegendOnOpen = -1;
+    std::int32_t _appliedListOnOpen   = -1;
+    bool  ListRestsAsDisc() const;
+    float PanelReveal();
 
     float                      _listScrollY[static_cast<std::size_t>(ListTab::Count)] = {};
     float                      _listScrollMax = 0.0f;
+    std::atomic<float>         _listStickRows{ 0.0f };
 
 public:
     void ShowListTab(ListTab tab);
@@ -129,6 +144,7 @@ private:
     float              _panelMinX = 0, _panelMinY = 0;
     float              _panelMaxX = 0, _panelMaxY = 0;
     Rect2D             _controllerTabStrip{};
+    std::vector<ListTab> _controllerTabOrder;
     bool               _filterVisible = false;
     Rect2D             _filterRect{};
     Rect2D             _filterCollapseRect{};
@@ -170,6 +186,8 @@ private:
     // Destination row pan. A flag, not an id: the position is already published
     // in _destRowPos, and a vanilla door destination has no id to resolve.
     std::atomic<bool>          _pendingPanDestPos{ false };
+    std::atomic<RE::FormID>    _holdRowUnderCursor{ 0 };
+    std::atomic<RE::FormID>    _pendingPanHold{ 0 };
 
     std::uint32_t _pulseMarkerId = 0;
     RE::FormID    _pulseFavId = 0;
@@ -183,6 +201,7 @@ private:
     bool _wasDraggingFilter = false;
     float _filterAnim = 1.0f;
     bool  _filterAnimInit = false;
+    float _legendRowsAnim = 1.0f;
     bool   _filterHeaderPressed = false;
     float  _filterHeaderPressX = 0.0f;
     float  _filterHeaderPressY = 0.0f;
@@ -196,7 +215,7 @@ private:
 
     void DrawListPanel();
     struct NoteRow { RE::FormID formID; std::string displayName; RE::NiPoint3 position; };
-    void DrawFilterPanel();
+    void DrawFilterPanel(float a_reveal);
     void DrawNoteDialog();
     bool TakeControllerNoteActivation(float& x, float& y);
 

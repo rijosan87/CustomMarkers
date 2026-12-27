@@ -840,15 +840,14 @@ void WorldBeaconRenderer::Draw() {
                                     MapDraw::WithAlpha(IM_COL32_WHITE, pinAlpha));
             }
 
-            // Fonts and text sizes
-            ImFont* labelFont = FontManager::GetSingleton()->GetHeadingFont();
+            ImFont* labelFont = FontManager::GetSingleton()->GetBaseFont();
             if (!labelFont) labelFont = ImGui::GetFont();
-            const float labelSize = labelFont->FontSize * UIScale::Font() *
+            const float labelSize = labelFont->LegacySize * UIScale::Font() *
                 std::clamp(settings->titleScale, 0.5f, 3.0f);
 
             ImFont* distFont = FontManager::GetSingleton()->GetBaseFont();
             if (!distFont) distFont = ImGui::GetFont();
-            const float distSize = distFont->FontSize * UIScale::Font() *
+            const float distSize = distFont->LegacySize * UIScale::Font() *
                 std::clamp(settings->bodyScale, 0.5f, 3.0f);
 
             const float shadowOffset = UIScale::Px(1.0f);
@@ -904,7 +903,7 @@ void WorldBeaconRenderer::Draw() {
             // Distance sits below the backed pin, clear of its lower edge.
             ImFont* distFont = FontManager::GetSingleton()->GetBaseFont();
             if (!distFont) distFont = ImGui::GetFont();
-            const float distSize = distFont->FontSize * UIScale::Font() *
+            const float distSize = distFont->LegacySize * UIScale::Font() *
                 std::clamp(settings->bodyScale, 0.5f, 3.0f);
             const float shadowOffset = UIScale::Px(1.0f);
 

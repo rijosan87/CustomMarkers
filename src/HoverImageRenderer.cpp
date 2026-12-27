@@ -1,10 +1,15 @@
 #include "NavRoute.h"
 #include "HoverImageRenderer.h"
+#include "MarkerSnapshots.h"
+
+#include <algorithm>
 
 #include <atomic>
+#include <chrono>
 
 #include "TextureManager.h"
 #include "MarkerManager.h"
+#include "CardSurface.h"
 #include "MapMarkerRenderer.h"  // IsMapFading()
 #include "MarkerFilterHook.h"   // IsMarkerFiltered(), focus-mode gate
 #include "MapTheme.h"
@@ -12,6 +17,7 @@
 #include "LocalizationManager.h"
 #include "Settings.h"
 #include "HoldBounty.h"
+#include "DungeonDanger.h"
 #include "FontManager.h"
 #include "MenuUtils.h"
 #include "UIScale.h"
@@ -79,6 +85,7 @@ namespace {
         std::string      typeLabel;         // translated marker-type word, "" if none
         std::uint16_t    markerType   = 0;
         std::string      holdName;          // Hold name (engine string), "" if none
+        RE::FormID       holdID       = 0;
         bool             isCleared    = false;
         std::uint32_t    bounty       = 0;
         // Resolved with the identity. Empty text or bossState -1 = no row.
@@ -90,6 +97,7 @@ namespace {
         std::string      companionsText;
         std::string      spouseText;
         std::int8_t      bossState    = -1;
+        DungeonDanger::Level danger;
         float            textAnchorX  = 0.0f;  // screen px, vanilla title center
         float            titleWidthPx = 0.0f;  // screen px, vanilla title width (for left/right align)
         float            textAnchorY  = 0.0f;  // screen px, vanilla title top (Y anchor, cleared-safe)
@@ -123,6 +131,11 @@ namespace {
     LocalIdentity g_localContextMenuState;
 
     std::unordered_map<RE::FormID, std::string> g_formIDToImage;
+    std::atomic<bool> g_imagesMapped{ false };
+
+    std::string MarkerImagePath(const std::string& a_stem) {
+        return "Data\\Interface\\CustomMarkers\\Images\\" + a_stem + ".png";
+    }
 
     struct MarkerArrayCache {
         std::uintptr_t arrPtr = 0;
@@ -305,23 +318,6 @@ namespace {
         }
     }
 
-    constexpr RE::FormID kLocTypeHoldLocalID = 0x00016771;
-
-    RE::BGSLocation* ResolveHoldLocation(RE::TESObjectREFR* a_refr) {
-        if (!a_refr) return nullptr;
-        auto* loc = a_refr->GetEditorLocation();
-        if (!loc) return nullptr;
-
-        auto* holdKw = RE::TESForm::LookupByID<RE::BGSKeyword>(kLocTypeHoldLocalID);
-        if (!holdKw) return nullptr;
-
-        int guard = 0;
-        for (RE::BGSLocation* cur = loc; cur && guard < 16; cur = cur->parentLoc, ++guard) {
-            if (cur->HasKeyword(holdKw)) return cur;
-        }
-        return nullptr;
-    }
-
     bool ResolveCleared(RE::TESObjectREFR* a_refr) {
         if (!a_refr) return false;
         auto* loc = a_refr->GetEditorLocation();
@@ -466,6 +462,7 @@ namespace {
         a_out.typeLabel.clear();
         a_out.markerType = 0;
         a_out.holdName.clear();
+        a_out.holdID = 0;
         a_out.isCleared = false;
         a_out.bounty = 0;
         a_out.posInMapFrame = false;
@@ -476,6 +473,7 @@ namespace {
         a_out.companionsText.clear();
         a_out.spouseText.clear();
         a_out.bossState = -1;
+        a_out.danger = {};
         if (!a_menu || a_idx < 0) return;
 
         auto base   = reinterpret_cast<std::uintptr_t>(a_menu);
@@ -510,6 +508,7 @@ namespace {
             a_out.typeLabel = g_identityCache.identity.typeLabel;
             a_out.markerType = g_identityCache.identity.markerType;
             a_out.holdName = g_identityCache.identity.holdName;
+            a_out.holdID = g_identityCache.identity.holdID;
             a_out.isCleared = g_identityCache.identity.isCleared;
             a_out.bounty = g_identityCache.identity.bounty;
             a_out.posInMapFrame = g_identityCache.identity.posInMapFrame;
@@ -520,6 +519,7 @@ namespace {
             a_out.companionsText = g_identityCache.identity.companionsText;
             a_out.spouseText = g_identityCache.identity.spouseText;
             a_out.bossState = g_identityCache.identity.bossState;
+            a_out.danger = g_identityCache.identity.danger;
             return;
         }
 
@@ -596,11 +596,10 @@ namespace {
                     }
                 }
 
-                // One parentLoc walk yields the Hold; name and bounty both hang
-                // off it. Cleared reads the marker's OWN location, not the Hold.
-                if (auto* hold = ResolveHoldLocation(refr.get())) {
+                if (auto* hold = HoldBounty::ResolveHoldLocation(refr.get())) {
                     const char* nm = hold->GetFullName();
                     a_out.holdName = (nm && *nm) ? std::string{ nm } : std::string{};
+                    a_out.holdID   = hold->GetFormID();
                     a_out.bounty   = HoldBounty::ResolveBounty(hold);
 #if CMM_BOUNTY_DEBUG
                     logger::info("[BountyDbg] hold=0x{:08X} name='{}' bounty={} | SolstheimHold=0x{:08X} RRFact=0x{:08X}",
@@ -709,6 +708,8 @@ namespace {
                     }
                 }
 
+                if (!cityOrTown) a_out.danger = DungeonDanger::LevelFor(refr.get());
+
                 // Cached with the identity: the player cannot move while the map is open.
                 if (a_out.posInMapFrame) {
                     if (auto* pc = RE::PlayerCharacter::GetSingleton()) {
@@ -771,69 +772,124 @@ std::string HoverImageRenderer::FormatMarkerDistance(float a_units, int a_unitSy
     return FormatDistance(a_units, a_unitSystem);
 }
 
-bool HoverImageRenderer::IsWithinHoverRange(RE::MapMenu* a_menu, std::int32_t a_idx) {
-    const auto* settings = Settings::GetSingleton();
-    if (!a_menu || a_idx < 0 || settings->markerHoverRange <= 0 || !IsWorldMapShowing()) {
-        return true;
+namespace {
+    constexpr float kHoverOutScale = 1.4f;
+
+    float HoverLimit(std::int32_t a_idx, std::int32_t a_heldIdx) {
+        const float range = static_cast<float>(Settings::GetSingleton()->markerHoverRange);
+        return a_idx == a_heldIdx ? range * kHoverOutScale : range;
     }
+
+    std::int32_t g_heldWorldIdx = -1;
+
+    bool CheckWorldHoverRange(RE::MapMenu* a_menu, std::int32_t a_idx);
+}
+
+bool HoverImageRenderer::IsWithinHoverRange(RE::MapMenu* a_menu, std::int32_t a_idx) {
+    const bool within = CheckWorldHoverRange(a_menu, a_idx);
+    g_heldWorldIdx = within ? a_idx : -1;
+    return within;
+    }
+
+bool HoverImageRenderer::KeepsHover(RE::MapMenu* a_menu, std::int32_t a_idx) {
+    if (a_idx < 0 || a_idx != g_heldWorldIdx) {
+        g_heldWorldIdx = -1;
+        return false;
+    }
+    return IsWithinHoverRange(a_menu, a_idx);
+}
+
+void HoverImageRenderer::DropHeldHover() {
+    g_heldWorldIdx = -1;
+}
+
+namespace {
+bool ProjectWorldMarker(RE::MapMenu* a_menu, std::int32_t a_idx, const float (*a_worldToCam)[4],
+                        float& a_sx, float& a_sy) {
+    if (!a_menu || a_idx < 0) return false;
 
     auto base   = reinterpret_cast<std::uintptr_t>(a_menu);
     auto arrPtr = *reinterpret_cast<std::uintptr_t*>(base + 0x30470);
     const auto arrSize = *reinterpret_cast<std::uint32_t*>(base + MarkerArrayCountOffset());
     if (!arrPtr || static_cast<std::uint32_t>(a_idx) >= arrSize) {
-        return true;
+        return false;
     }
     const auto& entry = *reinterpret_cast<const MarkerEntry*>(
         arrPtr + static_cast<std::uintptr_t>(a_idx) * 0x38);
 
     RE::NiPointer<RE::TESObjectREFR> refr;
     if (entry.handle == 0 || !RE::LookupReferenceByHandle(entry.handle, refr) || !refr) {
-        return true;
+        return false;
     }
     RE::NiPoint3 position = refr->GetPosition();
     auto* worldspace = refr->GetWorldspace();
     if (!worldspace || !ConvertToMapWorldspace(worldspace, position)) {
-        return true;
+        return false;
     }
 
     auto root = a_menu->GetRuntimeData2()->camera.cameraRoot;
-    if (!root) return true;
+    if (!root) return false;
     auto& children = root->GetChildren();
-    if (children.empty() || !children[0]) return true;
+    if (children.empty() || !children[0]) return false;
     auto* camera = netimmerse_cast<RE::NiCamera*>(children[0].get());
-    auto* cursor = RE::MenuCursor::GetSingleton();
-    if (!camera || !cursor || cursor->screenWidthX <= 0.0f || cursor->screenWidthY <= 0.0f) {
-        return true;
-    }
+    if (!camera) return false;
 
     auto& camData  = camera->GetRuntimeData();
     auto& camData2 = camera->GetRuntimeData2();
     const bool useFlatMapPlane = MapDraw::UsesFlatMapProjection(
         camData.worldToCam, a_menu->GetRuntimeData2()->worldSpace);
     const RE::NiPoint3 mapPos = MapDraw::MapProjectionPoint(position, useFlatMapPlane);
-    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-    if (!RE::NiCamera::WorldPtToScreenPt3(
-            camData.worldToCam, camData2.port, mapPos, sx, sy, sz, 1e-5f) ||
-        !MapDraw::ProjectionDepthValid(sz)) {
+    float sz = 0.0f;
+    return RE::NiCamera::WorldPtToScreenPt3(
+               a_worldToCam ? a_worldToCam : camData.worldToCam, camData2.port, mapPos, a_sx, a_sy, sz, 1e-5f) &&
+           MapDraw::ProjectionDepthValid(sz);
+}
+
+bool CheckWorldHoverRange(RE::MapMenu* a_menu, std::int32_t a_idx) {
+    const auto* settings = Settings::GetSingleton();
+    if (!a_menu || a_idx < 0 || settings->markerHoverRange <= 0 || !IsWorldMapShowing()) {
         return true;
     }
+    auto* cursor = RE::MenuCursor::GetSingleton();
+    if (!cursor || cursor->screenWidthX <= 0.0f || cursor->screenWidthY <= 0.0f) return true;
+    float sx = 0.0f, sy = 0.0f;
+    if (!ProjectWorldMarker(a_menu, a_idx, nullptr, sx, sy)) return true;
 
     const float aspect = cursor->screenWidthX / cursor->screenWidthY;
     const float dx = (sx - cursor->cursorPosX / cursor->screenWidthX) * aspect;
     const float dy = (1.0f - sy) - cursor->cursorPosY / cursor->screenWidthY;
     const float distance1080 = std::sqrt(dx * dx + dy * dy) * 1080.0f;
-    const bool  within = distance1080 <= static_cast<float>(settings->markerHoverRange);
+    const float limit = HoverLimit(a_idx, g_heldWorldIdx);
+    const bool  within = distance1080 <= limit;
 
     static bool s_lastWithin = true;
-    if (within != s_lastWithin) {
+    static std::int32_t s_lastIdx    = -1;
+    if (within != s_lastWithin || a_idx != s_lastIdx) {
         s_lastWithin = within;
+        s_lastIdx    = a_idx;
         if (settings->cursorVerboseLog) {
-            logger::info("HoverRange: idx={} {} | distance1080={:.1f} range={} cursorSpace={:.0f}x{:.0f}",
+            logger::info("HoverRange: idx={} {} | distance1080={:.1f} range={:.0f} cursorSpace={:.0f}x{:.0f}",
                          a_idx, within ? "in range" : "capped", distance1080,
-                         settings->markerHoverRange, cursor->screenWidthX, cursor->screenWidthY);
+                         limit, cursor->screenWidthX, cursor->screenWidthY);
         }
     }
     return within;
+}
+}
+
+float HoverImageRenderer::MarkerSlideSpeed(RE::MapMenu* a_menu, std::int32_t a_idx,
+                                           const float (*a_previousWorldToCam)[4], float a_secs) {
+    const auto* cursor = RE::MenuCursor::GetSingleton();
+    if (a_secs <= 0.0f || !cursor || cursor->screenWidthY <= 0.0f) return 0.0f;
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+    if (!ProjectWorldMarker(a_menu, a_idx, a_previousWorldToCam, x0, y0) ||
+        !ProjectWorldMarker(a_menu, a_idx, nullptr, x1, y1)) {
+        return 0.0f;
+    }
+    const float aspect = cursor->screenWidthX / cursor->screenWidthY;
+    const float dx = (x1 - x0) * aspect;
+    const float dy = y1 - y0;
+    return std::sqrt(dx * dx + dy * dy) / a_secs;
 }
 
 void HoverImageRenderer::SampleCardState(RE::MapMenu* a_menu) {
@@ -1081,6 +1137,520 @@ void HoverImageRenderer::Init() {
                      key, runtime, imgIt->get<std::string>());
     }
     logger::info("[Hover] Loaded {} marker image mappings", loaded);
+    g_imagesMapped.store(true, std::memory_order_release);
+}
+
+bool HoverImageRenderer::PreloadImages() {
+    const auto* set = Settings::GetSingleton();
+    if (!g_imagesMapped.load(std::memory_order_acquire) || !set->markerImageEnabled || set->HoverMinimalAtPin()) return false;
+
+    static std::vector<std::string> waiting;
+    static bool        listed  = false;
+    static std::size_t total   = 0;
+    static int         loaded  = 0;
+    static double      spentMs = 0.0;
+    if (!listed) {
+        listed = true;
+        for (const auto& [formID, stem] : g_formIDToImage) waiting.push_back(stem);
+        std::ranges::sort(waiting);
+        waiting.erase(std::unique(waiting.begin(), waiting.end()), waiting.end());
+        total = waiting.size();
+    }
+
+    constexpr double kTimeLimitMs = 1500.0;
+    if (!waiting.empty() && spentMs < kTimeLimitMs) {
+        const auto started = std::chrono::steady_clock::now();
+        if (TextureManager::GetTexture(MarkerImagePath(waiting.back()))) ++loaded;
+        waiting.pop_back();
+        spentMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        return false;
+    }
+    logger::info("[Hover] preloaded {} marker images for {} mapped names in {:.1f}ms, {} left for hover", loaded, total, spentMs, waiting.size());
+    waiting.clear();
+    return true;
+}
+
+namespace {
+    struct StatRow {
+        std::string label;
+        std::string value;
+        int         dangerTier = 0;
+        float valueX = 0.0f;
+        float wrap   = 0.0f;
+        float h      = 0.0f;
+        float skullX = 0.0f;
+    };
+
+    struct ServiceDisc {
+        ID3D11ShaderResourceView* tex;
+        int         count;
+        std::string name;
+    };
+
+    struct CardMetrics {
+        ImFont* font = nullptr;
+        float   rowFS = 0.0f, noteFS = 0.0f, lineH = 0.0f, geometryScale = 1.0f;
+        float   rowGap = 0.0f, sepGap = 0.0f, labelGap = 0.0f;
+    };
+
+    struct CardBody {
+        std::vector<StatRow>     rows;
+        std::vector<ServiceDisc> serviceDiscs;
+        std::string              serviceWords;
+        bool                     showServices = false;
+        std::string              note;
+
+        ImVec2 serviceWordsSz{}, noteSz{};
+        float  discD = 0.0f, discGap = 0.0f, plateFS = 0.0f, nameFSsm = 0.0f, cellW = 0.0f, cellH = 0.0f;
+        float  discsH = 0.0f, noteWrapW = 0.0f, maxTextW = 0.0f;
+        float  width  = 0.0f;
+        float  height = 0.0f;
+
+        bool Empty() const { return rows.empty() && !showServices && note.empty(); }
+    };
+
+    constexpr int   kDiscsPerRow = 4;
+    constexpr float kValueColEm  = 4.5f;
+
+    CardMetrics CurrentCardMetrics() {
+        const auto* set = Settings::GetSingleton();
+        CardMetrics m;
+        m.font          = ImGui::GetFont();
+        m.geometryScale = UIScale::Master();
+        const float baseFS = ImGui::GetFontSize();
+        m.rowFS   = baseFS * std::clamp(set->bodyScale, 0.5f, 3.0f) * UIScale::Font();
+        m.noteFS  = baseFS * std::clamp(set->noteTextScale, 0.5f, 3.0f) * UIScale::Font();
+        m.lineH   = m.font->CalcTextSizeA(m.rowFS, FLT_MAX, 0.0f, "Ag").y;
+        m.rowGap   = 3.0f * m.geometryScale;
+        m.sepGap   = 6.0f * m.geometryScale;
+        m.labelGap = 8.0f * m.geometryScale;
+        return m;
+    }
+
+    std::string DangerText(const DungeonDanger::Level& a_level) {
+        std::string text = LocalizationManager::Get("StatCard.Level");
+        if (a_level.locked > 0) return text + " " + std::to_string(a_level.locked);
+        text += " " + std::to_string(a_level.min);
+        text += a_level.max > a_level.min ? "-" + std::to_string(a_level.max) : "+";
+        return text;
+    }
+
+    ImU32 DangerColour(int a_tier, ImU32 a_calm) {
+        return a_tier >= 2 ? MapTheme::kDangerHigh : a_tier == 1 ? MapTheme::kDangerWarn : a_calm;
+    }
+
+    struct CapSpan { float top, bottom; };
+    CapSpan MeasureCaps(ImFont* a_font, float a_size) {
+        ImFontBaked* baked = a_font->GetFontBaked(a_size);
+        const ImFontGlyph* glyph = baked ? baked->FindGlyph('H') : nullptr;
+        if (!glyph || baked->Size <= 0.0f) return { 0.0f, a_size };
+        const float scale = a_size / baked->Size;
+        return { glyph->Y0 * scale, glyph->Y1 * scale };
+    }
+
+    float SkullsWidth(int a_count, float a_size) {
+        if (a_count <= 0 || !TextureManager::GetIconByName("corpse")) return 0.0f;
+        return a_size * static_cast<float>(a_count);
+    }
+
+    void DrawSkulls(ImDrawList* dl, int a_count, float a_size, float a_x, float a_centreY, ImU32 a_colour) {
+        auto* icon = a_count > 0 ? TextureManager::GetIconByName("corpse") : nullptr;
+        if (!icon) return;
+        const float size = std::floor(a_size);
+        icon = TextureManager::GetIconAtPixelSize(icon, (std::max)(8, static_cast<int>(size)));
+        const float y = std::floor(a_centreY - size * 0.5f);
+        for (int i = 0; i < a_count; ++i) {
+            const float x = std::floor(a_x + a_size * static_cast<float>(i));
+            dl->AddImage(reinterpret_cast<ImTextureID>(icon), { x, y }, { x + size, y + size }, { 0.0f, 0.0f }, { 1.0f, 1.0f }, a_colour);
+        }
+    }
+
+    CardBody BuildCardBody(const CardScreenRect& s, bool a_showDetails, bool a_withNote) {
+        const auto* set = Settings::GetSingleton();
+        CardBody b;
+
+        if (a_showDetails && set->statCardShowBounty && s.bounty > 0) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Bounty"), std::to_string(s.bounty) });
+        }
+        if (a_showDetails && set->statCardShowCleared && s.isCleared) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Cleared"), LocalizationManager::Get("StatCard.ClearedYes") });
+        }
+        if (a_showDetails && s.danger.min > 0) {
+            StatRow row{ LocalizationManager::Get("StatCard.Enemies"), DangerText(s.danger) };
+            row.dangerTier = DungeonDanger::Tier(s.danger);
+            b.rows.push_back(std::move(row));
+        }
+        if (a_showDetails && set->statCardShowBoss && s.bossState >= 0) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Boss"),
+                               LocalizationManager::Get(s.bossState ? "StatCard.BossDead" : "StatCard.BossAlive") });
+        }
+        if (a_showDetails && set->statCardShowQuests && !s.questsText.empty()) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Quests"), s.questsText });
+        }
+        if (a_showDetails && set->statCardShowSpouse && !s.spouseText.empty()) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Spouse"), s.spouseText });
+        }
+        if (a_showDetails && set->statCardShowCompanions && !s.companionsText.empty()) {
+            b.rows.push_back({ LocalizationManager::Get("StatCard.Companions"), s.companionsText });
+        }
+
+        constexpr std::size_t kMaxHomes = 3;
+        if (a_showDetails && set->statCardShowPlayerHome && !s.homes.empty()) {
+            std::string homes;
+            for (std::size_t i = 0; i < s.homes.size() && i < kMaxHomes; ++i) {
+                if (!homes.empty()) homes += ", ";
+                homes += s.homes[i];
+            }
+            if (s.homes.size() > kMaxHomes) {
+                const std::size_t rest = s.homes.size() - kMaxHomes;
+                std::string more;
+                try {
+                    more = std::vformat(LocalizationManager::Get("StatCard.More"), std::make_format_args(rest));
+                } catch (...) {
+                    more = "+" + std::to_string(rest);
+                }
+                homes += " " + more;
+            }
+            b.rows.push_back({ LocalizationManager::Get("StatCard.PlayerHome"), std::move(homes) });
+        }
+
+        b.showServices = a_showDetails && set->statCardShowServices && !s.services.empty();
+        if (b.showServices) {
+            for (const auto& e : s.services) {
+                if (auto* base = TextureManager::GetIconByName(e.icon)) {
+                    b.serviceDiscs.push_back({ base, e.count, LocalizationManager::Get(e.key) });
+                    continue;
+                }
+                if (!b.serviceWords.empty()) b.serviceWords += ", ";
+                b.serviceWords += LocalizationManager::Get(e.key);
+                if (e.count > 1) b.serviceWords += std::format(" ({})", e.count);
+            }
+        }
+
+        if (a_withNote && s.formID != 0 && (s.formID & 0xFF000000u) != 0xFF000000u) {
+            b.note = MarkerManager::GetSingleton()->GetVanillaNote(s.formID);
+        }
+        return b;
+    }
+
+    float NoteRuleHeight(const CardMetrics& m) { return m.sepGap * 3.0f; }
+
+    void MeasureCardBody(CardBody& b, const CardMetrics& m, float a_maxTextW, float a_headerW) {
+        const auto measure = [&m](const char* a_text, float a_fs, float a_wrap = 0.0f) {
+            return m.font->CalcTextSizeA(a_fs, FLT_MAX, a_wrap, a_text);
+        };
+        b.maxTextW = a_maxTextW;
+
+        float valueColX = kValueColEm * m.rowFS;
+        for (const auto& r : b.rows) valueColX = (std::max)(valueColX, measure(r.label.c_str(), m.rowFS).x + m.labelGap);
+        float rowsW = 0.0f;
+        for (auto& r : b.rows) {
+            r.valueX = valueColX;
+            r.wrap   = (std::max)(a_maxTextW - r.valueX, 4.0f * m.rowFS);
+            const ImVec2 vs = measure(r.value.c_str(), m.rowFS, r.wrap);
+            r.h = (std::max)(vs.y, m.lineH);
+            r.skullX = r.valueX + vs.x + m.labelGap;
+            const float skullsW = SkullsWidth(r.dangerTier, m.lineH);
+            rowsW = (std::max)(rowsW, skullsW > 0.0f ? r.skullX + skullsW : r.valueX + vs.x);
+        }
+
+        b.discD    = std::floor(2.2f * m.rowFS);
+        b.discGap  = std::floor(0.55f * m.rowFS);
+        b.plateFS  = m.rowFS * 0.72f;
+        b.nameFSsm = m.rowFS * 0.7f;
+        b.cellW = std::floor((std::max)(b.discD * 1.4f, 3.2f * m.rowFS));
+        b.cellH = b.discD + m.rowGap + measure("Ag", b.nameFSsm).y;
+        const int discCount = static_cast<int>(b.serviceDiscs.size());
+        const int discRows  = discCount == 0 ? 0 : (discCount + kDiscsPerRow - 1) / kDiscsPerRow;
+        const float discsW  = discCount == 0 ? 0.0f : static_cast<float>((std::min)(discCount, kDiscsPerRow)) * b.cellW;
+        b.discsH = discRows == 0 ? 0.0f : static_cast<float>(discRows) * (b.cellH + b.discGap) - b.discGap;
+        b.serviceWordsSz = b.serviceWords.empty() ? ImVec2{} : measure(b.serviceWords.c_str(), m.rowFS, a_maxTextW);
+        float servicesH = 0.0f;
+        if (b.showServices) {
+            servicesH = m.sepGap + m.rowGap + b.discsH;
+            if (!b.serviceWords.empty()) servicesH += (b.discsH > 0.0f ? m.rowGap : 0.0f) + b.serviceWordsSz.y;
+        }
+
+        const float partsW = (std::max)({ rowsW, discsW, b.serviceWordsSz.x });
+        b.noteWrapW    = (std::max)(260.0f * m.geometryScale, (std::max)(a_headerW, partsW));
+        b.noteSz       = b.note.empty() ? ImVec2{} : measure(b.note.c_str(), m.noteFS, b.noteWrapW);
+
+        b.width  = (std::max)(partsW, b.noteSz.x);
+        b.height = b.rows.empty() ? 0.0f : m.sepGap;
+        for (const auto& r : b.rows) b.height += m.rowGap + r.h;
+        b.height += servicesH;
+        if (!b.note.empty()) {
+            b.height += NoteRuleHeight(m) + b.noteSz.y;
+        }
+    }
+
+    void DrawCardBody(ImDrawList* dl, const CardBody& b, const CardMetrics& m, float tx, float cy, float a_width,
+                      ImU32 colBody, ImU32 colLabel, ImU32 colRule, ImU32 colIcon, ImU32 colWarn) {
+        ImFont* font = m.font;
+        const float rowFS = m.rowFS;
+
+        if (!b.rows.empty()) cy += m.sepGap;
+        for (const auto& r : b.rows) {
+            cy += m.rowGap;
+            dl->AddText(font, rowFS, { tx, cy }, colLabel, r.label.c_str());
+            const ImU32 valueColour = r.dangerTier == 1 ? colWarn : DangerColour(r.dangerTier, colBody);
+            dl->AddText(font, rowFS, { tx + r.valueX, cy }, valueColour, r.value.c_str(), nullptr, r.wrap);
+            DrawSkulls(dl, r.dangerTier, m.lineH, tx + r.skullX, cy + m.lineH * 0.5f, valueColour);
+            cy += r.h;
+        }
+
+        if (b.showServices) {
+            cy += m.sepGap + m.rowGap;
+            const float cellW = (std::max)(b.cellW, std::floor(a_width / static_cast<float>(kDiscsPerRow)));
+
+            const float radius = b.discD * 0.5f;
+            const ImU32 cardFill  = Settings::GetSingleton()->CardBgCol() | IM_COL32_A_MASK;
+            const bool  lightCard = CardSurface::Brightness(cardFill) > CardSurface::Brightness(colBody);
+            const ImU32 plateFill = lightCard ? colBody : MapTheme::kPlateFill;
+            const ImU32 plateText = lightCard ? cardFill : colBody;
+            const int iconPx = (std::max)(8, static_cast<int>(std::round(radius * 1.36f)));
+            for (int i = 0; i < static_cast<int>(b.serviceDiscs.size()); ++i) {
+                const auto& d = b.serviceDiscs[i];
+                const float cellX = tx + static_cast<float>(i % kDiscsPerRow) * cellW;
+                const float cellY = cy + static_cast<float>(i / kDiscsPerRow) * (b.cellH + b.discGap);
+                const ImVec2 c{ std::floor(cellX + cellW * 0.5f), std::floor(cellY + radius) };
+                auto* tex = TextureManager::GetIconAtPixelSize(d.tex, iconPx);
+                CardSurface::DrawDarkDisc(dl, c, radius, colIcon);
+                if (tex) {
+                    const float half = std::floor(radius * 0.68f);
+                    CardSurface::DrawShadedIcon(dl, reinterpret_cast<ImTextureID>(tex), { c.x - half, c.y - half }, { c.x + half, c.y + half }, colIcon);
+                }
+                MapDraw::DrawIconDisc(dl, c, radius, nullptr, plateText, IM_COL32_BLACK_TRANS, d.count, font, b.plateFS, 0.68f, IM_COL32_BLACK_TRANS,
+                                      0.0f, {}, plateFill);
+
+                const float nameY = cellY + b.discD + m.rowGap;
+                std::string shown = d.name;
+                float shownW = font->CalcTextSizeA(b.nameFSsm, FLT_MAX, 0.0f, shown.c_str()).x;
+                if (shownW > cellW) {
+                    const std::string dots = "\xE2\x80\xA6";
+                    while (!shown.empty()) {
+                        std::size_t cut = shown.size() - 1;
+                        while (cut > 0 && (static_cast<unsigned char>(shown[cut]) & 0xC0) == 0x80) --cut;
+                        shown.erase(cut);
+                        shownW = font->CalcTextSizeA(b.nameFSsm, FLT_MAX, 0.0f, (shown + dots).c_str()).x;
+                        if (shownW <= cellW) break;
+                    }
+                    shown += dots;
+                }
+                dl->AddText(font, b.nameFSsm, { std::floor(cellX + (cellW - shownW) * 0.5f), nameY }, colBody, shown.c_str());
+            }
+            cy += b.discsH;
+            if (!b.serviceWords.empty()) {
+                if (b.discsH > 0.0f) cy += m.rowGap;
+                dl->AddText(font, rowFS, { tx, cy }, colBody, b.serviceWords.c_str(), nullptr, b.maxTextW);
+                cy += b.serviceWordsSz.y;
+            }
+        }
+
+        if (!b.note.empty()) {
+            const float ruleH = NoteRuleHeight(m);
+            if (!b.rows.empty() || b.showServices) {
+                CardSurface::DrawBrushRule(dl, tx, tx + a_width, cy + ruleH * 0.5f, colRule, m.geometryScale);
+            }
+            cy += ruleH;
+            dl->AddText(font, m.noteFS, { tx, cy }, colBody, b.note.c_str(), nullptr, b.noteWrapW);
+        }
+    }
+}
+
+static void DrawHoverCard(ImDrawList* dl, const CardScreenRect& s, float pinX, float pinY, ImVec2 disp, bool a_minimal) {
+    const auto* set = Settings::GetSingleton();
+    const float fontScale     = UIScale::Font();
+    const float geometryScale = UIScale::Master();
+    const float titleScale    = std::clamp(set->titleScale,    0.5f, 3.0f) * fontScale;
+    const float bodyScale     = std::clamp(set->bodyScale,     0.5f, 3.0f) * fontScale;
+
+    const float baseFS = ImGui::GetFontSize();
+    ImFont* headingFont = FontManager::GetSingleton()->GetHeadingFont();
+    const float titleBaseFS = headingFont ? headingFont->LegacySize : baseFS;
+    const float nameFS = titleBaseFS * titleScale;
+    const float rowFS  = baseFS * bodyScale;
+
+    const bool minimalCard = a_minimal;
+    const bool showDetails = !minimalCard;
+    std::string subtitle;
+    if (showDetails && set->statCardShowType && !s.typeLabel.empty()) subtitle = s.typeLabel;
+    if (showDetails && set->statCardShowHold && !s.holdName.empty()) {
+        if (!subtitle.empty()) subtitle += " \xC2\xB7 ";
+        subtitle += s.holdName;
+    }
+    const std::string distance = (minimalCard || (showDetails && set->statCardShowDistance)) ? s.distanceText : std::string{};
+
+    CardBody body = BuildCardBody(s, showDetails, !minimalCard);
+
+    ID3D11ShaderResourceView* imgSrv = nullptr;
+    float imgAspect = 1.0f;
+    bool  hasImage  = false;
+    if (!minimalCard && set->markerImageEnabled && s.formID != 0 && (s.formID & 0xFF000000u) != 0xFF000000u) {
+        if (auto mapIt = g_formIDToImage.find(s.formID); mapIt != g_formIDToImage.end()) {
+            const std::string path = MarkerImagePath(mapIt->second);
+            if (auto* srv = TextureManager::GetTexture(path)) {
+                const auto size = TextureManager::GetTextureSize(srv);
+                if (size.width != 0 && size.height != 0) {
+                    imgSrv    = srv;
+                    imgAspect = static_cast<float>(size.width) / static_cast<float>(size.height);
+                    hasImage  = true;
+                }
+            }
+        }
+        if (!hasImage && s.isDiscovered) {
+            const auto picture = MarkerSnapshots::Get(s.formID);
+            imgSrv    = picture.srv;
+            imgAspect = MarkerSnapshots::kAspect;
+            hasImage  = picture.exists;
+        }
+    }
+
+    const CardMetrics metrics = CurrentCardMetrics();
+    const float kPadX      = (minimalCard ? 12.0f : 18.0f) * geometryScale;
+    const float kPadY      = (minimalCard ? 12.0f : 16.0f) * geometryScale;
+    const float kRowGap    = metrics.rowGap;
+    const float kPinGap    = 14.0f * geometryScale;
+    const float kLabelGap  = metrics.labelGap;
+    const float kMaxTextW  = 270.0f * geometryScale;
+
+    const float imgMinPanelW = hasImage
+        ? static_cast<float>(std::clamp(set->markerImageMinWidth, 0, 800)) * geometryScale
+        : 0.0f;
+
+    auto* measureFont = ImGui::GetFont();
+    auto measure = [measureFont](const char* txt, float fs, float wrap = 0.0f) -> ImVec2 {
+        return measureFont->CalcTextSizeA(fs, FLT_MAX, wrap, txt);
+    };
+    ImFont* nameFont = headingFont ? headingFont : measureFont;
+
+    const ImVec2 subSz  = subtitle.empty() ? ImVec2{0,0} : measure(subtitle.c_str(), rowFS);
+    const ImVec2 distSz = distance.empty() ? ImVec2{0,0} : measure(distance.c_str(), rowFS);
+    const bool hasSubLine = !minimalCard && (!subtitle.empty() || !distance.empty());
+    const float subLineW  = subSz.x + distSz.x + ((!subtitle.empty() && !distance.empty()) ? kLabelGap * 2.0f : 0.0f);
+
+    const float nameMaxW = (std::max)({ kMaxTextW, subLineW, imgMinPanelW - kPadX * 2.0f });
+    const std::string shownName = MapDraw::TruncateToWidth(nameFont, nameFS, s.name, nameMaxW);
+    const ImVec2 nameSz = nameFont->CalcTextSizeA(nameFS, FLT_MAX, 0.0f, shownName.c_str());
+    const bool  inlineDistance = minimalCard && !distance.empty();
+    const float lineH     = measure("Ag", rowFS).y;
+    const int   nameTier  = minimalCard ? DungeonDanger::Tier(s.danger) : 0;
+    const float skullsW   = SkullsWidth(nameTier, lineH);
+    const float nameLineW = nameSz.x + (skullsW > 0.0f ? kLabelGap + skullsW : 0.0f)
+                          + (inlineDistance ? kLabelGap * 2.0f + distSz.x : 0.0f);
+    const float headerH   = nameSz.y + (hasSubLine ? kRowGap + lineH : 0.0f);
+
+    const float maxTextW = (std::max)({ kMaxTextW, nameLineW, subLineW, imgMinPanelW - kPadX * 2.0f });
+
+    const float headerW = (std::max)({ nameLineW, subLineW, imgMinPanelW - kPadX * 2.0f });
+    MeasureCardBody(body, metrics, maxTextW, headerW);
+    const float contentW = (std::max)(headerW, body.width);
+    const float headerRuleH = body.Empty() ? 0.0f : metrics.sepGap * 2.0f;
+    const float contentH = headerH + headerRuleH + body.height;
+
+    const float panelW = contentW + kPadX * 2.0f;
+    const float panelH = contentH + kPadY * 2.0f;
+
+    const float imgH = hasImage ? panelW / imgAspect : 0.0f;
+    const float imgAbovePanel = hasImage ? (std::max)(0.0f, imgH - (kPadY + headerH)) : 0.0f;
+
+    const float offX = static_cast<float>(set->statCardOffsetX) * geometryScale;
+    const float offY = static_cast<float>(set->statCardOffsetY) * geometryScale;
+
+    float px, py;
+    switch (set->statCardAnchor) {
+        case 1:
+            px = pinX - panelW * 0.5f;
+            py = pinY + kPinGap + imgAbovePanel;
+            break;
+        case 2:
+            px = pinX - kPinGap - panelW;
+            py = pinY - panelH * 0.5f;
+            break;
+        case 3:
+            px = pinX + kPinGap;
+            py = pinY - panelH * 0.5f;
+            break;
+        default:
+            px = pinX - panelW * 0.5f;
+            py = pinY - kPinGap - panelH;
+            break;
+    }
+    px += offX;
+    py += offY;
+
+    const float kEdge = 8.0f * geometryScale;
+    px = std::clamp(px, kEdge, (std::max)(kEdge, disp.x - panelW - kEdge));
+    py = std::clamp(py, kEdge + imgAbovePanel, (std::max)(kEdge + imgAbovePanel, disp.y - panelH - kEdge));
+
+    const ImVec2 pMin{ px, py };
+    const ImVec2 pMax{ px + panelW, py + panelH };
+
+    const ImU32 minimalText = IM_COL32(set->minimalTextR, set->minimalTextG, set->minimalTextB, set->minimalTextA);
+    const ImU32 colName  = minimalCard ? minimalText : set->CardTitleCol();
+    const ImU32 colBody  = set->CardBodyCol();
+    const ImU32 colLabel = MapDraw::FadeAlpha(colBody, MapDraw::kLabelAlpha);
+    const ImU32 colRule  = set->CardBorderCol();
+    const ImU32 iconTint = set->CardIconTint();
+    const ImU32 colIcon  = MapDraw::LerpColor(colBody, iconTint | IM_COL32_A_MASK,
+                                              static_cast<float>(iconTint >> IM_COL32_A_SHIFT) / 255.0f);
+
+    if (minimalCard) {
+        MapDraw::DrawPanelCard(dl, pMin, pMax,
+                               IM_COL32(set->minimalBgR, set->minimalBgG, set->minimalBgB, set->minimalBgA),
+                               IM_COL32(set->minimalBorderR, set->minimalBorderG, set->minimalBorderB, set->minimalBorderA),
+                               1.0f, geometryScale);
+    } else {
+        CardSurface::CardPaint paint;
+        paint.background   = set->CardBgCol();
+        paint.border       = colRule;
+        paint.light        = colName;
+        paint.grain        = reinterpret_cast<ImTextureID>(TextureManager::GetIconByName("card_grain"));
+        paint.image        = reinterpret_cast<ImTextureID>(imgSrv);
+        paint.imageHeight  = imgH;
+        paint.imageFadeEnd = (std::min)(imgH, imgAbovePanel + kPadY + 19.0f * geometryScale);
+        paint.imageFadeShare    = set->markerImageFadeHeight;
+        paint.imageFadeStrength = set->markerImageFadeStrength;
+        paint.imageOpacity = std::clamp(set->markerImageAlpha, 0.0f, 1.0f);
+        paint.titleY       = py + kPadY + nameSz.y * 0.5f;
+        paint.shadow       = set->bgShadow;
+        CardSurface::DrawCard(dl, CardSurface::MakeCardShape({ pMin.x, pMin.y - imgAbovePanel }, pMax, geometryScale), paint);
+    }
+
+    auto* font = ImGui::GetFont();
+    const float tx = px + kPadX;
+    float cy = py + kPadY;
+
+    MapDraw::DrawTextShadowed(dl, nameFont, nameFS, { tx, cy }, colName, shownName.c_str());
+    const CapSpan nameCaps = MeasureCaps(nameFont, nameFS);
+    if (skullsW > 0.0f) {
+        DrawSkulls(dl, nameTier, lineH, tx + nameSz.x + kLabelGap, cy + (nameCaps.top + nameCaps.bottom) * 0.5f, DangerColour(nameTier, minimalText));
+    }
+    if (inlineDistance) {
+        const float distY = std::round(cy + nameCaps.bottom - MeasureCaps(font, rowFS).bottom);
+        MapDraw::DrawTextShadowed(dl, font, rowFS, { px + panelW - kPadX - distSz.x, distY },
+                    MapDraw::FadeAlpha(minimalText, MapDraw::kLabelAlpha), distance.c_str());
+    }
+    cy += nameSz.y;
+
+    if (hasSubLine) {
+        cy += kRowGap;
+        const bool overPicture = hasImage && set->markerImageFadeStrength < 1.0f;
+        const auto DrawSubText = [&](float a_x, const std::string& a_text) {
+            if (a_text.empty()) return;
+            if (overPicture) MapDraw::DrawTextShadowed(dl, font, rowFS, { a_x, cy }, colBody, a_text.c_str());
+            else dl->AddText(font, rowFS, { a_x, cy }, colLabel, a_text.c_str());
+        };
+        DrawSubText(tx, subtitle);
+        DrawSubText(px + panelW - kPadX - distSz.x, distance);
+        cy += lineH;
+    }
+
+    if (headerRuleH > 0.0f) {
+        CardSurface::DrawBrushRule(dl, tx, tx + contentW, cy + headerRuleH * 0.65f, colRule, geometryScale);
+        cy += headerRuleH;
+    }
+    DrawCardBody(dl, body, metrics, tx, cy, contentW, colBody, colLabel, colRule, colIcon, colName);
 }
 
 void HoverImageRenderer::Draw() {
@@ -1117,7 +1687,7 @@ void HoverImageRenderer::Draw() {
     }
 
     ImGui::PushStyleColor(ImGuiCol_PopupBg,       MapTheme::kPopupBg());
-    ImGui::PushStyleColor(ImGuiCol_Border,        MapTheme::kPopupBorder());
+    ImGui::PushStyleColor(ImGuiCol_Border,        Settings::GetSingleton()->BorderColVec4());
     ImGui::PushStyleColor(ImGuiCol_Text,          MapTheme::kPopupText());
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, MapTheme::kPopupHoverBg());
     ImGui::PushStyleColor(ImGuiCol_HeaderActive,  MapTheme::kPopupHoverBg());
@@ -1127,7 +1697,7 @@ void HoverImageRenderer::Draw() {
     std::int32_t menuIdx = -1;
     if (ImGui::BeginPopup("VanillaContextMenu")) {
         const float effectiveBodyScale = std::clamp(Settings::GetSingleton()->bodyScale, 0.5f, 3.0f) * UIScale::Font();
-        ImGui::SetWindowFontScale(effectiveBodyScale);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * effectiveBodyScale);
         const auto& cs = g_contextMenuState;
         auto* mapRenderer = MapMarkerRenderer::GetSingleton();
         const int controllerAction = mapRenderer->TakeControllerContextAction(MapMarkerRenderer::ContextKind::Vanilla);
@@ -1208,6 +1778,7 @@ void HoverImageRenderer::Draw() {
                                                        rows, rowCount);
         }
         menuIdx = cs.markerIdx;
+        ImGui::PopFont();
         ImGui::EndPopup();
     }
     g_menuMarkerIdx.store(menuIdx);
@@ -1219,7 +1790,7 @@ void HoverImageRenderer::Draw() {
 
     if (ImGui::BeginPopup("LocalDoorContextMenu")) {
         const float effectiveBodyScale = std::clamp(Settings::GetSingleton()->bodyScale, 0.5f, 3.0f) * UIScale::Font();
-        ImGui::SetWindowFontScale(effectiveBodyScale);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * effectiveBodyScale);
         auto* mapRenderer = MapMarkerRenderer::GetSingleton();
         const int controllerAction = mapRenderer->TakeControllerContextAction(MapMarkerRenderer::ContextKind::LocalDoor);
         if (controllerAction == -2) ImGui::CloseCurrentPopup();
@@ -1255,6 +1826,8 @@ void HoverImageRenderer::Draw() {
                                                        pos.x, pos.y, pos.x + size.x, pos.y + size.y,
                                                        &row, 1);
         }
+
+        ImGui::PopFont();
 
         ImGui::EndPopup();
     }
@@ -1321,359 +1894,7 @@ void HoverImageRenderer::Draw() {
         pinY = (1.0f - sy) * disp.y;
     }
 
-    const auto* set = Settings::GetSingleton();
-    const float fontScale     = UIScale::Font();
-    const float geometryScale = UIScale::Master();
-    const float titleScale    = std::clamp(set->titleScale,    0.5f, 3.0f) * fontScale;
-    const float bodyScale     = std::clamp(set->bodyScale,     0.5f, 3.0f) * fontScale;
-    const float noteScale     = std::clamp(set->noteTextScale, 0.5f, 3.0f) * fontScale;
-
-    const float baseFS = ImGui::GetFontSize();
-    ImFont* headingFont = FontManager::GetSingleton()->GetHeadingFont();
-    const float titleBaseFS = headingFont ? headingFont->FontSize : baseFS;
-    const float nameFS = titleBaseFS * titleScale;
-    const float rowFS  = baseFS * bodyScale;
-    const float noteFS = baseFS * noteScale;
-
-    struct StatRow {
-        std::string label;
-        std::string value;
-        // Set by the measure pass, read back by draw, so both agree on layout.
-        float valueX = 0.0f;
-        float wrap   = 0.0f;
-        float h      = 0.0f;
-    };
-    std::vector<StatRow> rows;
-
-    const bool showDetails = set->statCardShowDetails;
-    std::string subtitle;
-    if (showDetails && set->statCardShowType && !s.typeLabel.empty()) subtitle = s.typeLabel;
-    if (showDetails && set->statCardShowHold && !s.holdName.empty()) {
-        if (!subtitle.empty()) subtitle += " \xC2\xB7 ";
-        subtitle += s.holdName;
-    }
-    const std::string distance = (showDetails && set->statCardShowDistance) ? s.distanceText : std::string{};
-
-    if (showDetails && set->statCardShowBounty && s.bounty > 0) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Bounty"), std::to_string(s.bounty) });
-    }
-    if (showDetails && set->statCardShowCleared && s.isCleared) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Cleared"),
-                         LocalizationManager::Get("StatCard.ClearedYes") });
-    }
-    if (showDetails && set->statCardShowBoss && s.bossState >= 0) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Boss"),
-                         LocalizationManager::Get(s.bossState ? "StatCard.BossDead" : "StatCard.BossAlive") });
-    }
-    if (showDetails && set->statCardShowQuests && !s.questsText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Quests"), s.questsText });
-    }
-    if (showDetails && set->statCardShowSpouse && !s.spouseText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Spouse"), s.spouseText });
-    }
-    if (showDetails && set->statCardShowCompanions && !s.companionsText.empty()) {
-        rows.push_back({ LocalizationManager::Get("StatCard.Companions"), s.companionsText });
-    }
-
-    struct ServiceDisc {
-        ID3D11ShaderResourceView* tex;
-        int count;
-        std::string name;
-    };
-    std::vector<ServiceDisc> serviceDiscs;
-    std::string serviceWords;
-    const bool showServices = showDetails && set->statCardShowServices && !s.services.empty();
-    if (showServices) {
-        for (const auto& e : s.services) {
-            if (auto* base = TextureManager::GetIconByName(e.icon)) {
-                serviceDiscs.push_back({ base, e.count, LocalizationManager::Get(e.key) });
-                continue;
-            }
-            if (!serviceWords.empty()) serviceWords += ", ";
-            serviceWords += LocalizationManager::Get(e.key);
-            if (e.count > 1) serviceWords += std::format(" ({})", e.count);
-        }
-    }
-
-    constexpr std::size_t kMaxHomes = 3;
-    std::string homesLine;
-    const bool showHomes = showDetails && set->statCardShowPlayerHome && !s.homes.empty();
-    if (showHomes) {
-        for (std::size_t i = 0; i < s.homes.size() && i < kMaxHomes; ++i) {
-            if (!homesLine.empty()) homesLine += ", ";
-            homesLine += s.homes[i];
-        }
-        if (s.homes.size() > kMaxHomes) {
-            const std::size_t rest = s.homes.size() - kMaxHomes;
-            std::string more;
-            try {
-                more = std::vformat(LocalizationManager::Get("StatCard.More"), std::make_format_args(rest));
-            } catch (...) {
-                more = "+" + std::to_string(rest);
-            }
-            homesLine += " " + more;
-        }
-    }
-
-    // Note: our own annotation, keyed by ref FormID. Runtime 0xFF... FormIDs are
-    // our CNO-compat XMarker pool, never real locations.
-    std::string note;
-    if (s.formID != 0 && (s.formID & 0xFF000000u) != 0xFF000000u) {
-        note = MarkerManager::GetSingleton()->GetVanillaNote(s.formID);
-    }
-
-    // Resolved before measuring: the image minimum width feeds the layout.
-    ID3D11ShaderResourceView* imgSrv = nullptr;
-    float imgAspect = 1.0f;
-    if (set->markerImageEnabled && s.formID != 0 && (s.formID & 0xFF000000u) != 0xFF000000u) {
-        if (auto mapIt = g_formIDToImage.find(s.formID); mapIt != g_formIDToImage.end()) {
-            const std::string path = "Data\\Interface\\CustomMarkers\\Images\\" + mapIt->second + ".png";
-            if (auto* srv = TextureManager::GetTexture(path)) {
-                const auto size = TextureManager::GetTextureSize(srv);
-                if (size.width != 0 && size.height != 0) {
-                    imgSrv    = srv;
-                    imgAspect = static_cast<float>(size.width) / static_cast<float>(size.height);
-                }
-            }
-        }
-    }
-
-    // ---- Measure -----------------------------------------------------------
-    // Equal on both axes so the card's inset reads the same all the way round.
-    constexpr float kValueColEm = 4.5f;
-    const float kPadX      = 12.0f * geometryScale;
-    const float kPadY      = 12.0f * geometryScale;
-    const float kRowGap    = 3.0f * geometryScale;
-    const float kSepGap    = 6.0f * geometryScale;
-    const float kNoteWrapW = 260.0f * geometryScale;   // hardcoded for now; was [NoteText] Width
-    const float kPinGap    = 14.0f * geometryScale;    // gap between pin and panel bottom
-    const float kLabelGap  = 8.0f * geometryScale;     // min gap when a label overruns the column
-    // Values wrap at this width so Services and Quests cannot widen the card.
-    const float kMaxTextW  = 270.0f * geometryScale;
-    // Pixels at Interface Scale 1.0; applies only when the card draws an image.
-    const float imgMinPanelW = imgSrv
-        ? static_cast<float>(std::clamp(set->markerImageMinWidth, 0, 800)) * geometryScale
-        : 0.0f;
-
-    auto* measureFont = ImGui::GetFont();
-    auto measure = [measureFont](const char* txt, float fs, float wrap = 0.0f) -> ImVec2 {
-        return measureFont->CalcTextSizeA(fs, FLT_MAX, wrap, txt);
-    };
-    ImFont* nameFont = headingFont ? headingFont : measureFont;
-
-    const ImVec2 subSz  = subtitle.empty() ? ImVec2{0,0} : measure(subtitle.c_str(), rowFS);
-    const ImVec2 distSz = distance.empty() ? ImVec2{0,0} : measure(distance.c_str(), rowFS);
-    const bool hasSubLine = !subtitle.empty() || !distance.empty();
-    const float subLineW  = subSz.x + distSz.x + ((!subtitle.empty() && !distance.empty()) ? kLabelGap * 2.0f : 0.0f);
-
-    const float nameMaxW = (std::max)({ kMaxTextW, subLineW, imgMinPanelW - kPadX * 2.0f });
-    const std::string shownName = MapDraw::TruncateToWidth(nameFont, nameFS, s.name, nameMaxW);
-    const ImVec2 nameSz = nameFont->CalcTextSizeA(nameFS, FLT_MAX, 0.0f, shownName.c_str());
-    const float lineH     = measure("Ag", rowFS).y;
-    const float headerH   = nameSz.y + (hasSubLine ? kRowGap + lineH : 0.0f);
-
-    const float maxTextW = (std::max)({ kMaxTextW, nameSz.x, subLineW, imgMinPanelW - kPadX * 2.0f });
-
-    const float valueColX = kValueColEm * rowFS;
-    float rowsW = 0.0f;
-    for (auto& r : rows) {
-        const float labelW = measure(r.label.c_str(), rowFS).x;
-        r.valueX = (std::max)(valueColX, labelW + kLabelGap);
-        r.wrap   = (std::max)(maxTextW - r.valueX, 4.0f * rowFS);
-        const ImVec2 vs = measure(r.value.c_str(), rowFS, r.wrap);
-        r.h = (std::max)(vs.y, lineH);
-        rowsW = (std::max)(rowsW, r.valueX + vs.x);
-    }
-
-    constexpr int kDiscsPerRow = 4;
-    const float discD    = std::floor(2.2f * rowFS);
-    const float discGap  = std::floor(0.55f * rowFS);
-    const float plateFS  = rowFS * 0.72f;
-    const float nameFSsm = rowFS * 0.7f;
-    const float cellW    = std::floor((std::max)(discD * 1.4f, 3.2f * rowFS));
-    const float nameH    = measure("Ag", nameFSsm).y;
-    const float cellH    = discD + kRowGap + nameH;
-    const std::string servicesLabel = showServices ? LocalizationManager::Get("StatCard.Services") : std::string{};
-    const ImVec2 servicesLabelSz = servicesLabel.empty() ? ImVec2{0,0} : measure(servicesLabel.c_str(), rowFS);
-    const int discCount = static_cast<int>(serviceDiscs.size());
-    const int discRows = discCount == 0 ? 0 : (discCount + kDiscsPerRow - 1) / kDiscsPerRow;
-    const float discsW = discCount == 0 ? 0.0f
-        : static_cast<float>((std::min)(discCount, kDiscsPerRow)) * cellW;
-    const float discsH = discRows == 0 ? 0.0f : static_cast<float>(discRows) * (cellH + discGap) - discGap;
-    const ImVec2 serviceWordsSz = serviceWords.empty() ? ImVec2{0,0} : measure(serviceWords.c_str(), rowFS, maxTextW);
-    float servicesH = 0.0f;
-    if (showServices) {
-        servicesH = kSepGap + servicesLabelSz.y + kRowGap + discsH;
-        if (!serviceWords.empty()) servicesH += (discsH > 0.0f ? kRowGap : 0.0f) + serviceWordsSz.y;
-    }
-
-    const std::string homesLabel = showHomes ? LocalizationManager::Get("StatCard.PlayerHome") : std::string{};
-    const ImVec2 homesLabelSz = homesLabel.empty() ? ImVec2{0,0} : measure(homesLabel.c_str(), rowFS);
-    const float homesFS = rowFS * 0.85f;
-    const ImVec2 homesSz = homesLine.empty() ? ImVec2{0,0} : measure(homesLine.c_str(), homesFS, maxTextW);
-    const float homesH = showHomes ? kSepGap + homesLabelSz.y + kRowGap + homesSz.y : 0.0f;
-
-    const float headerW = (std::max)({ nameSz.x, subLineW, rowsW, discsW, serviceWordsSz.x, servicesLabelSz.x,
-                                       homesSz.x, homesLabelSz.x, imgMinPanelW - kPadX * 2.0f });
-    const float noteWrapW = (std::max)(kNoteWrapW, headerW);
-    const ImVec2 noteSz = note.empty() ? ImVec2{0,0} : measure(note.c_str(), noteFS, noteWrapW);
-    const std::string notesLabel = note.empty() ? std::string{} : LocalizationManager::Get("StatCard.Notes");
-    const ImVec2 notesLabelSz = notesLabel.empty() ? ImVec2{0,0} : measure(notesLabel.c_str(), rowFS);
-
-    const float contentW = (std::max)({ headerW, noteSz.x, notesLabelSz.x });
-
-    float contentH = headerH;
-    if (!rows.empty()) contentH += kSepGap;
-    for (const auto& r : rows) contentH += kRowGap + r.h;
-    contentH += servicesH + homesH;
-    if (!note.empty())     contentH += kSepGap + 1.0f * geometryScale + kSepGap +
-                                       notesLabelSz.y + kRowGap + noteSz.y;
-
-    const float panelW = contentW + kPadX * 2.0f;
-    const float panelH = contentH + kPadY * 2.0f;
-
-    const float imgH = imgSrv ? panelW / imgAspect : 0.0f;
-    const float imgAbovePanel = imgSrv ? (std::max)(0.0f, imgH - (kPadY + headerH)) : 0.0f;
-
-    const float offX = static_cast<float>(set->statCardOffsetX) * geometryScale;
-    const float offY = static_cast<float>(set->statCardOffsetY) * geometryScale;
-
-    float px, py;
-    switch (set->statCardAnchor) {
-        case 1:  // Bottom
-            px = pinX - panelW * 0.5f;
-            py = pinY + kPinGap + imgAbovePanel;
-            break;
-        case 2:  // Left
-            px = pinX - kPinGap - panelW;
-            py = pinY - panelH * 0.5f;
-            break;
-        case 3:  // Right
-            px = pinX + kPinGap;
-            py = pinY - panelH * 0.5f;
-            break;
-        default: // Top
-            px = pinX - panelW * 0.5f;
-            py = pinY - kPinGap - panelH;
-            break;
-    }
-    px += offX;
-    py += offY;
-
-    const float kEdge = 8.0f * geometryScale;
-    px = std::clamp(px, kEdge, (std::max)(kEdge, disp.x - panelW - kEdge));
-    py = std::clamp(py, kEdge + imgAbovePanel, (std::max)(kEdge + imgAbovePanel, disp.y - panelH - kEdge));
-
-    const ImVec2 pMin{ px, py };
-    const ImVec2 pMax{ px + panelW, py + panelH };
-
-    const ImU32 colName  = IM_COL32(set->titleColorR, set->titleColorG, set->titleColorB, 255);
-    const ImU32 colBody  = IM_COL32(set->bodyColorR, set->bodyColorG, set->bodyColorB, 255);
-    const ImU32 colLabel = MapDraw::FadeAlpha(colBody, MapDraw::kLabelAlpha);
-    const ImU32 colSep   = MapTheme::kSeparator;
-
-    MapDraw::DrawPanelCard(dl, pMin, pMax, set->BgCol(), set->BorderCol(), 1.0f, geometryScale,
-                           /*allowBorder=*/imgSrv == nullptr);
-
-    auto* font = ImGui::GetFont();
-    const float tx = px + kPadX;
-    float cy = py + kPadY;
-
-    if (imgSrv) {
-        const float imgBottom = py + kPadY + headerH;
-        const float imgTop    = imgBottom - imgH;
-        const float imgA = std::clamp(set->markerImageAlpha, 0.0f, 1.0f);
-        dl->AddImage(reinterpret_cast<ImTextureID>(imgSrv), { px, imgTop }, { px + panelW, imgBottom },
-                     { 0.0f, 0.0f }, { 1.0f, 1.0f }, IM_COL32(255, 255, 255, static_cast<int>(255 * imgA)));
-
-        const ImU32 bgSolid = set->BgCol() | IM_COL32_A_MASK;
-        const ImU32 bgClear = bgSolid & ~IM_COL32_A_MASK;
-        const ImU32 bgMid   = MapDraw::WithAlpha(bgSolid, 0.8f);
-        const float fadeTop = (std::max)(imgTop, imgBottom - (std::max)(imgH * 0.6f, headerH + kPadY * 2.0f));
-        const float fadeMid = (std::max)(fadeTop, py + kPadY - kRowGap * 2.0f);
-        dl->AddRectFilledMultiColor({ px, fadeTop }, { px + panelW, fadeMid }, bgClear, bgClear, bgMid, bgMid);
-        dl->AddRectFilledMultiColor({ px, fadeMid }, { px + panelW, imgBottom }, bgMid, bgMid, bgSolid, bgSolid);
-
-        const float tailBottom = (std::min)(imgBottom + 32.0f * geometryScale, pMax.y);
-        dl->AddRectFilledMultiColor({ px, imgBottom }, { px + panelW, tailBottom }, bgSolid, bgSolid, bgClear, bgClear);
-    }
-
-    MapDraw::DrawTextShadowed(dl, nameFont, nameFS, { tx, cy }, colName, shownName.c_str());
-        cy += nameSz.y;
-
-    if (hasSubLine) {
-        cy += kRowGap;
-        if (!subtitle.empty()) dl->AddText(font, rowFS, { tx, cy }, colLabel, subtitle.c_str());
-        if (!distance.empty()) dl->AddText(font, rowFS, { px + panelW - kPadX - distSz.x, cy }, colLabel, distance.c_str());
-        cy += lineH;
-    }
-
-    if (!rows.empty()) cy += kSepGap;
-
-    for (const auto& r : rows) {
-        cy += kRowGap;
-        dl->AddText(font, rowFS, { tx, cy }, colLabel, r.label.c_str());
-        dl->AddText(font, rowFS, { tx + r.valueX, cy }, colBody, r.value.c_str(), nullptr, r.wrap);
-
-        cy += r.h;
-    }
-
-    if (showServices) {
-        cy += kSepGap;
-        dl->AddText(font, rowFS, { tx, cy }, colLabel, servicesLabel.c_str());
-        cy += servicesLabelSz.y + kRowGap;
-
-        const float radius = discD * 0.5f;
-        const int iconPx = (std::max)(8, static_cast<int>(std::round(radius * 1.36f)));
-        for (int i = 0; i < discCount; ++i) {
-            const auto& d = serviceDiscs[i];
-            const float cellX = tx + static_cast<float>(i % kDiscsPerRow) * cellW;
-            const float cellY = cy + static_cast<float>(i / kDiscsPerRow) * (cellH + discGap);
-            const ImVec2 c{ std::floor(cellX + cellW * 0.5f), std::floor(cellY + radius) };
-            auto* tex = TextureManager::GetIconAtPixelSize(d.tex, iconPx);
-            MapDraw::DrawIconDisc(dl, c, radius, tex, colBody, MapTheme::kDiscRing, d.count, font, plateFS);
-
-            const float nameW = measure(d.name.c_str(), nameFSsm).x;
-            const float nameY = cellY + discD + kRowGap;
-            std::string shown = d.name;
-            float shownW = nameW;
-            if (shownW > cellW) {
-                const std::string dots = "â¦";
-                while (!shown.empty()) {
-                    std::size_t cut = shown.size() - 1;
-                    while (cut > 0 && (static_cast<unsigned char>(shown[cut]) & 0xC0) == 0x80) --cut;
-                    shown.erase(cut);
-                    shownW = measure((shown + dots).c_str(), nameFSsm).x;
-                    if (shownW <= cellW) break;
-                }
-                shown += dots;
-            }
-            dl->AddText(font, nameFSsm, { std::floor(cellX + (cellW - shownW) * 0.5f), nameY }, colLabel, shown.c_str());
-        }
-        cy += discsH;
-        if (!serviceWords.empty()) {
-            if (discsH > 0.0f) cy += kRowGap;
-            dl->AddText(font, rowFS, { tx, cy }, colBody, serviceWords.c_str(), nullptr, maxTextW);
-            cy += serviceWordsSz.y;
-        }
-    }
-
-    if (showHomes) {
-        cy += kSepGap;
-        dl->AddText(font, rowFS, { tx, cy }, colLabel, homesLabel.c_str());
-        cy += homesLabelSz.y + kRowGap;
-        dl->AddText(font, homesFS, { tx, cy }, colBody, homesLine.c_str(), nullptr, maxTextW);
-        cy += homesSz.y;
-    }
-
-    if (!note.empty()) {
-        cy += kSepGap;
-        dl->AddLine({ px + kPadX, cy }, { px + panelW - kPadX, cy }, colSep, 1.0f * geometryScale);
-        cy += 1.0f * geometryScale + kSepGap;
-        dl->AddText(font, rowFS, { tx, cy }, colLabel, notesLabel.c_str());
-        cy += notesLabelSz.y + kRowGap;
-        dl->AddText(font, noteFS, { tx, cy }, colBody, note.c_str(), nullptr, noteWrapW);
-    }
+    DrawHoverCard(dl, s, pinX, pinY, disp, Settings::GetSingleton()->HoverMinimalAtPin());
 }
 
 void HoverImageRenderer::OpenContextMenu() {
@@ -1713,6 +1934,8 @@ bool HoverImageRenderer::IsLocalMarkerHovered() {
 
 bool HoverImageRenderer::IsWithinLocalHoverRange(std::int32_t a_idx) {
     const auto* settings = Settings::GetSingleton();
+    static std::int32_t s_heldIdx = -1;
+    if (a_idx < 0) s_heldIdx = -1;
     if (a_idx < 0 || settings->markerHoverRange <= 0 || MapCompat::MapFeaturesOff()) return true;
 
     auto* ui = RE::UI::GetSingleton();
@@ -1750,14 +1973,16 @@ bool HoverImageRenderer::IsWithinLocalHoverRange(std::int32_t a_idx) {
     const float dx = (markerX - cursor->cursorPosX) / cursor->screenWidthY;
     const float dy = (markerY - cursor->cursorPosY) / cursor->screenWidthY;
     const float distance1080 = std::sqrt(dx * dx + dy * dy) * 1080.0f;
-    const bool  within = distance1080 <= static_cast<float>(settings->markerHoverRange);
+    const float limit = HoverLimit(a_idx, s_heldIdx);
+    const bool  within = distance1080 <= limit;
+    s_heldIdx = within ? a_idx : -1;
 
     static bool s_lastWithin = true;
     if (within != s_lastWithin) {
         s_lastWithin = within;
         if (settings->cursorVerboseLog) {
-            logger::info("LocalHoverRange: idx={} {} | distance1080={:.1f} range={}",
-                         a_idx, within ? "in range" : "capped", distance1080, settings->markerHoverRange);
+            logger::info("LocalHoverRange: idx={} {} | distance1080={:.1f} range={:.0f}",
+                         a_idx, within ? "in range" : "capped", distance1080, limit);
         }
     }
     return within;
@@ -1780,6 +2005,11 @@ void HoverImageRenderer::OpenLocalContextMenu() {
 RE::FormID HoverImageRenderer::GetHoveredFormID() {
     std::scoped_lock lock{ g_stateMutex };
     return g_state.valid ? g_state.formID : 0;
+}
+
+RE::FormID HoverImageRenderer::GetHoveredHoldID() {
+    std::scoped_lock lock{ g_stateMutex };
+    return g_state.valid ? g_state.holdID : 0;
 }
 
 bool HoverImageRenderer::IsHoveredDiscovered() {

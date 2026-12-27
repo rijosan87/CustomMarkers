@@ -4,6 +4,7 @@
 #include "LocalMapRenderer.h"
 #include "TextureManager.h"
 #include "HoverImageRenderer.h"
+#include "MarkerSnapshots.h"
 #include "PathTracker.h"
 #include "NavRoute.h"
 #include "MinimapRenderer.h"
@@ -44,6 +45,9 @@ namespace ImGuiRenderer {
     static HWND    g_OutputWindow  = nullptr;
     static WNDPROC g_OriginalWndProc = nullptr;
     static std::atomic<bool> g_IsAnyPopupOpen{false};
+    static std::atomic<bool> g_controllerClick{false};
+
+    void SetControllerClick(bool a_down) { g_controllerClick.store(a_down); }
 
     // Read ImGui internals only on the render thread. WantTextInput alone
     // cannot identify which field owns input or whether NewFrame processed it.
@@ -103,6 +107,13 @@ namespace ImGuiRenderer {
         lastActive = g.ActiveId;
         lastFlags = flags;
         wasEnabled = true;
+    }
+
+    static void DropQueuedMousePositions() {
+        auto& queue = ImGui::GetCurrentContext()->InputEventsQueue;
+        for (int i = queue.Size - 1; i >= 0; --i) {
+            if (queue[i].Type == ImGuiInputEventType_MousePos) queue.erase(queue.Data + i);
+        }
     }
 
     bool IsAnyPopupOpen() {
@@ -309,7 +320,7 @@ namespace ImGuiRenderer {
 
     // ResetRenderState rebinds the backend's global sampler.
     void EndSmallIconSampler(ImDrawList* dl) {
-        if (s_SmallIconSampler) dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+        if (s_SmallIconSampler) dl->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
     }
 
     static void PatchImGuiSamplerOnce() {
@@ -326,12 +337,12 @@ namespace ImGuiRenderer {
             ID3D11InputLayout*        pInputLayout;
             ID3D11Buffer*             pVertexConstantBuffer;
             ID3D11PixelShader*        pPixelShader;
-            ID3D11SamplerState*       pFontSampler;
+            ID3D11SamplerState*       pTexSamplerLinear;
         };
 
         auto& io = ImGui::GetIO();
         auto* bd = static_cast<ImGui_ImplDX11_Data_Mirror*>(io.BackendRendererUserData);
-        if (!bd || !bd->pd3dDevice || !bd->pFontSampler) return;  // not ready yet
+        if (!bd || !bd->pd3dDevice || !bd->pTexSamplerLinear) return;
 
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter         = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -351,8 +362,8 @@ namespace ImGuiRenderer {
         }
         ID3D11SamplerState* trilinearSampler = nullptr;
         if (SUCCEEDED(bd->pd3dDevice->CreateSamplerState(&sd, &trilinearSampler))) {
-            bd->pFontSampler->Release();
-            bd->pFontSampler = trilinearSampler;
+            bd->pTexSamplerLinear->Release();
+            bd->pTexSamplerLinear = trilinearSampler;
             SKSE::log::info("ImGui sampler patched: MaxLOD raised to FLT_MAX, MipLODBias={:.1f} (trilinear mip sampling enabled)",
                 sd.MipLODBias);
         } else {
@@ -558,6 +569,7 @@ namespace ImGuiRenderer {
                             auto& io = ImGui::GetIO();
                             io.ConfigFlags = ImGuiConfigFlags_NoMouseCursorChange;
                             io.IniFilename = nullptr;
+                            io.ConfigDebugDrawListDefaultsToStrokeLegacy = true;
 
                             if (ImGui_ImplWin32_Init(desc.OutputWindow) && ImGui_ImplDX11_Init(device, context)) {
                                 g_OutputWindow = desc.OutputWindow;
@@ -599,6 +611,12 @@ namespace ImGuiRenderer {
                 if (!s_packIconsLoaded)
                     s_packIconsLoaded = TextureManager::PreloadPackIcons();
                 overlayLaps.Mark("packIcons");
+                static bool s_markerImagesLoaded = false;
+                if (!s_markerImagesLoaded)
+                    s_markerImagesLoaded = HoverImageRenderer::PreloadImages();
+                overlayLaps.Mark("markerImages");
+                MarkerSnapshots::OnFrame();
+                overlayLaps.Mark("snapshots");
 
                 MapLookRemapHook::PinCursorIfTilting();
 
@@ -630,14 +648,15 @@ namespace ImGuiRenderer {
                             if (w > 0.0f && h > 0.0f) {
                                 float mx = (cursor->cursorPosX / w) * io.DisplaySize.x;
                                 float my = (cursor->cursorPosY / h) * io.DisplaySize.y;
+                                DropQueuedMousePositions();
                                 io.AddMousePosEvent(mx, my);
                             }
                         }
                     }
                 }
 
-                // Mouse buttons: poll the kernel async key state directly.
-                const bool lDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                const bool controllerClick = g_controllerClick.load() && SettingsMenu::IsVisible() && !gpHosted;
+                const bool lDown = controllerClick || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
                 const bool rDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
                 const bool mDown = (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
                 io.AddMouseButtonEvent(0, lDown);

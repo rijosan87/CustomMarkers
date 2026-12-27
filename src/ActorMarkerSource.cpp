@@ -16,6 +16,23 @@ namespace {
 }
 
 namespace ActorMarkerSource {
+
+float EnemyRange(bool a_isDragon) {
+    const float range = HostileRadius();
+    const auto* s = Settings::GetSingleton();
+    return a_isDragon && s && s->navActorHostilesOnRim ? std::max(range, kDragonRange) : range;
+}
+
+namespace {
+    RE::TESObjectCELL* SkyCell(const RE::TESObjectREFR* a_ref) {
+        const auto* world = a_ref->GetWorldspace();
+        while (world && world->parentWorld &&
+               world->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseSkyCell)) {
+            world = world->parentWorld;
+        }
+        return world ? world->skyCell : nullptr;
+    }
+}
 namespace {
     constexpr std::size_t kMaxActors = 256;
     bool IsTargetingPlayerSide(RE::Actor* a_actor, RE::Actor* a_player) {
@@ -30,12 +47,13 @@ namespace {
                                                       const RE::NiPoint3& a_playerPos,
                                                       float a_radiusSq,
                                                       float a_hostileRadiusSq,
+                                                      float a_dragonRadiusSq,
                                                       std::vector<ActorMarker>& out) {
         if (out.size() >= kMaxActors) return RE::BSContainer::ForEachResult::kStop;
         const float dx = ref.GetPositionX() - a_playerPos.x;
         const float dy = ref.GetPositionY() - a_playerPos.y;
         const float distSq = dx * dx + dy * dy;
-        if (distSq > std::max(a_radiusSq, a_hostileRadiusSq))
+        if (distSq > std::max({ a_radiusSq, a_hostileRadiusSq, a_dragonRadiusSq }))
             return RE::BSContainer::ForEachResult::kContinue;
         auto* actor = ref.As<RE::Actor>();
         if (!actor) return RE::BSContainer::ForEachResult::kContinue;
@@ -43,6 +61,10 @@ namespace {
         if (!actor->Is3DLoaded()) return RE::BSContainer::ForEachResult::kContinue;
         if (actor->IsDead(true)) return RE::BSContainer::ForEachResult::kContinue;
         if (actor->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+
+        const bool isDragon = actor->HasKeywordString("ActorTypeDragon");
+        if (!isDragon && distSq > std::max(a_radiusSq, a_hostileRadiusSq))
+            return RE::BSContainer::ForEachResult::kContinue;
         ActorMarker::Allegiance allegiance;
         const bool isAnimal = actor->HasKeywordString("ActorTypeAnimal");
         const bool engaged = IsTargetingPlayerSide(actor, a_player);
@@ -56,7 +78,8 @@ namespace {
             allegiance = ActorMarker::Allegiance::Neutral;
         }
 
-        if (distSq > (allegiance == ActorMarker::Allegiance::Hostile ? a_hostileRadiusSq : a_radiusSq))
+        const float hostileRangeSq = isDragon ? a_dragonRadiusSq : a_hostileRadiusSq;
+        if (distSq > (allegiance == ActorMarker::Allegiance::Hostile ? hostileRangeSq : a_radiusSq))
             return RE::BSContainer::ForEachResult::kContinue;
 
         if (auto* settings = Settings::GetSingleton(); settings && settings->rimMarkerLog) {
@@ -98,6 +121,7 @@ namespace {
         ActorMarker marker{ actor->GetFormID(), ref.GetPosition(), allegiance };
         if (allegiance == ActorMarker::Allegiance::Hostile) {
             marker.engaged = engaged;
+            marker.isDragon = isDragon;
             const char* name = actor->GetDisplayFullName();
             marker.name = name ? name : "";
             marker.level = actor->GetLevel();
@@ -114,11 +138,13 @@ std::vector<ActorMarker> Collect(RE::TESObjectCELL* a_cell, const RE::NiPoint3& 
     auto* player = RE::PlayerCharacter::GetSingleton();
     const float r = ProximityRadius();
     const float r2 = r * r;
-    const float hostileR = HostileRadius();
+    const float hostileR = EnemyRange(false);
     const float hostileR2 = hostileR * hostileR;
+    const float dragonR = EnemyRange(true);
+    const float dragonR2 = dragonR * dragonR;
     a_cell->ForEachReference([&](RE::TESObjectREFR* ref) {
         if (!ref) return RE::BSContainer::ForEachResult::kContinue;
-        return ClassifyAndAppend(*ref, player, a_playerPos, r2, hostileR2, out);
+        return ClassifyAndAppend(*ref, player, a_playerPos, r2, hostileR2, dragonR2, out);
     });
     return out;
 }
@@ -130,10 +156,16 @@ std::vector<ActorMarker> Collect(RE::TESObjectREFR* a_origin, float a_radius, co
     auto* player = RE::PlayerCharacter::GetSingleton();
     const float r = ProximityRadius();
     const float r2 = r * r;
-    const float hostileR = HostileRadius();
+    const float hostileR = EnemyRange(false);
     const float hostileR2 = hostileR * hostileR;
+    const float dragonR = EnemyRange(true);
+    const float dragonR2 = dragonR * dragonR;
     auto* tes = RE::TES::GetSingleton();
     if (!tes) return out;
+    const auto addIfNear = [&](RE::TESObjectREFR* ref) {
+        if (!ref) return RE::BSContainer::ForEachResult::kContinue;
+        return ClassifyAndAppend(*ref, player, a_playerPos, r2, hostileR2, dragonR2, out);
+    };
     const auto originPos = a_origin->GetPosition();
     const float xMin = originPos.x - a_radius, xMax = originPos.x + a_radius;
     const float yMin = originPos.y - a_radius, yMax = originPos.y + a_radius;
@@ -147,14 +179,12 @@ std::vector<ActorMarker> Collect(RE::TESObjectREFR* a_origin, float a_radius, co
                 if (!coords) continue;
                 if (coords->worldX >= xMax || coords->worldX + 4096.0f <= xMin ||
                     coords->worldY >= yMax || coords->worldY + 4096.0f <= yMin) continue;
-                cell->ForEachReferenceInRange(originPos, a_radius,
-                    [&](RE::TESObjectREFR* ref) {
-                        if (!ref) return RE::BSContainer::ForEachResult::kContinue;
-                        return ClassifyAndAppend(*ref, player, a_playerPos, r2, hostileR2, out);
-                    });
+                cell->ForEachReference(addIfNear);
             }
         }
     }
+
+    if (auto* skyCell = SkyCell(a_origin)) skyCell->ForEachReference(addIfNear);
     return out;
 }
 }

@@ -2,6 +2,7 @@
 #include "SettingsMenu.h"
 #include "PNGIIBridge.h"
 #include "Settings.h"
+#include "SettingsWidgets.h"
 #include "MapDrawHelpers.h"  // MapDraw::ColorEdit4Hex (also pulls in MapTheme.h)
 #include "MapTheme.h"
 #include "MapMarkerRenderer.h"  // IsMapFading()
@@ -13,6 +14,7 @@
 #include "InputHook.h"
 #include "GlanceBounds.h"
 #include "MarkerFilterHook.h"
+#include "RadarEntityRows.h"
 #include <imgui.h>
 #include <SKSE/SKSE.h>
 #include <algorithm>
@@ -120,7 +122,11 @@ namespace SettingsMenu {
     // Gold sub-section label inside a panel. Matches the note dialog / filter
     // panel title color so the whole family reads as one UI.
     static void SectionLabel(const char* text) {
-        ImGui::TextColored(MapTheme::kDlgTitleText(), "%s", text);
+        ImGui::Spacing();
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Text, MapTheme::kDlgTitleText());
+        ImGui::SeparatorText(text);
+        ImGui::PopStyleColor();
     }
 
     struct FlowItem { std::string label; bool* value; bool disabled = false; };
@@ -141,7 +147,7 @@ namespace SettingsMenu {
         }
     }
 
-    static void DrawTabGrid(Settings* settings) {
+    static void DrawTabs(Settings* settings) {
         struct TileDef { Tab tab; std::string label; };
         const std::string genLabel = LocalizationManager::Get("Settings.TabGeneral");
         const TileDef tiles[] = {
@@ -153,31 +159,32 @@ namespace SettingsMenu {
             { Tab::RadarInspect, LocalizationManager::Get("Settings.TabRadarInspect") },
             { Tab::Beacons,      LocalizationManager::Get("Settings.TabBeamsBeacons") },
         };
-        constexpr int kPerRow = 3;
 
-        const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const float avail   = ImGui::GetContentRegionAvail().x;
-        const float tileW   = (avail - spacing * (kPerRow - 1)) / kPerRow;
+        const float gap   = UIScale::Px(4.0f);
+        const float padX  = ImGui::GetStyle().FramePadding.x;
+        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 
-        int col = 0;
+        bool first = true;
         for (const auto& t : tiles) {
-            if (col != 0) ImGui::SameLine();
+            const float width = ImGui::CalcTextSize(t.label.c_str()).x + padX * 2.0f;
+            if (!first && ImGui::GetItemRectMax().x + gap + width <= right) ImGui::SameLine();
+            first = false;
             const bool active = (g_activeTab == t.tab);
-            if (active) {
-                // Selected tile: hold the active/pressed gold so it stays lit.
-                ImGui::PushStyleColor(ImGuiCol_Button,        MapTheme::kDlgBtnActive());
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, MapTheme::kDlgBtnActive());
-            }
-            if (ImGui::Button(t.label.c_str(), ImVec2(tileW, 0.0f))) {
+            ImGui::PushStyleColor(ImGuiCol_Button,        active ? MapTheme::kDlgHeaderActive() : MapTheme::kDlgHeaderBg());
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? MapTheme::kDlgHeaderActive() : MapTheme::kDlgHeaderHover());
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,  MapTheme::kDlgHeaderActive());
+            if (ImGui::Button(t.label.c_str(), ImVec2(width, 0.0f))) {
                 g_activeTab = t.tab;
                 // Auto-persist the tile choice (like window pos) so it survives a
                 // reopen without needing the Save button.
                 settings->menuActiveTab = static_cast<std::int32_t>(t.tab);
                 settings->SavePositions();
             }
-            if (active) ImGui::PopStyleColor(2);
-            if (++col == kPerRow) col = 0;
+            ImGui::PopStyleColor(3);
         }
+        ImGui::PopStyleVar(2);
     }
 
     // ---- Per-tab content panels ----
@@ -265,32 +272,48 @@ namespace SettingsMenu {
         }
     }
 
+    static void RenderControllerGestureRow(Settings* settings, const char* id, std::int32_t* field) {
+        const std::string single = LocalizationManager::Get("Settings.ControllerSinglePress");
+        const std::string doublePress = LocalizationManager::Get("Settings.ControllerDoublePress");
+        const std::string longPress = LocalizationManager::Get("Settings.ControllerLongPress");
+        const char* gestures[] = { single.c_str(), doublePress.c_str(), longPress.c_str() };
+        int current = std::clamp(*field, 0, 2);
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s:", LocalizationManager::Get("Settings.ControllerOpenGesture").c_str());
+        ImGui::SameLine(190.0f);
+        if (SettingsWidgets::SegmentedPicker(id, &current, gestures, IM_ARRAYSIZE(gestures))) {
+            *field = current;
+            settings->Save();
+        }
+    }
+
     static void RenderControllerInspectSettings(Settings* settings) {
         SectionLabel(LocalizationManager::Get("Settings.InspectHold").c_str());
         RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.ControllerOpenInspect").c_str(), "inspect_open",
                                   &settings->controllerInspectOpenButton);
-        {
-            const std::string single = LocalizationManager::Get("Settings.ControllerSinglePress");
-            const std::string doublePress = LocalizationManager::Get("Settings.ControllerDoublePress");
-            const std::string longPress = LocalizationManager::Get("Settings.ControllerLongPress");
-            const char* gestures[] = { single.c_str(), doublePress.c_str(), longPress.c_str() };
-            int current = std::clamp(settings->controllerInspectOpenGesture, 0, 2);
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("%s:", LocalizationManager::Get("Settings.ControllerOpenGesture").c_str());
-            ImGui::SameLine(190.0f);
-            ImGui::SetNextItemWidth(140.0f);
-            if (ImGui::Combo("##controller_inspect_gesture", &current, gestures, IM_ARRAYSIZE(gestures))) {
-                settings->controllerInspectOpenGesture = current;
-                settings->Save();
-            }
-        }
+        RenderControllerGestureRow(settings, "##controller_inspect_gesture", &settings->controllerInspectOpenGesture);
         RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.ControllerAddMarker").c_str(), "inspect_add_marker",
                                   &settings->controllerInspectAddMarkerButton);
         RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.ControllerSwitchView").c_str(), "inspect_switch_view",
                                   &settings->controllerInspectSwitchViewButton);
         RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.PathTrackingKey").c_str(), "inspect_path_tracking",
                                   &settings->controllerInspectPathTrackingButton);
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.SetRoute").c_str(), "inspect_route",
+                                  &settings->controllerInspectRouteButton);
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.PreviousCategory").c_str(), "inspect_previous_category",
+                                  &settings->controllerInspectPreviousCategoryButton);
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.NextCategory").c_str(), "inspect_next_category",
+                                  &settings->controllerInspectNextCategoryButton);
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.InspectZoomIn").c_str(), "inspect_zoom_in",
+                                  &settings->controllerInspectZoomInButton);
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.InspectZoomOut").c_str(), "inspect_zoom_out",
+                                  &settings->controllerInspectZoomOutButton);
         ImGui::TextDisabled("%s", LocalizationManager::Get("Settings.ControllerBackClose").c_str());
+
+        SectionLabel(LocalizationManager::Get("Settings.TakePicture").c_str());
+        RenderControllerButtonRow(settings, LocalizationManager::Get("Settings.TakePicture").c_str(), "take_picture",
+                                  &settings->controllerTakePictureButton);
+        RenderControllerGestureRow(settings, "##controller_picture_gesture", &settings->controllerTakePictureGesture);
     }
 
     static void PanelGeneral(Settings* settings) {
@@ -301,7 +324,7 @@ namespace SettingsMenu {
             const std::string modeShared = LocalizationManager::Get("Settings.MapModeShared");
             const std::string modeOff    = LocalizationManager::Get("Settings.MapModeOff");
             const char* mapModes[] = { modeFull.c_str(), modeShared.c_str(), modeOff.c_str() };
-            ImGui::Combo(LocalizationManager::Get("Settings.MapMode").c_str(), &settings->mapMode, mapModes, IM_ARRAYSIZE(mapModes));
+            SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.MapMode").c_str(), &settings->mapMode, mapModes, IM_ARRAYSIZE(mapModes));
             static const char* const kModeDescKeys[] = {
                 "Settings.MapModeFullDesc", "Settings.MapModeSharedDesc", "Settings.MapModeOffDesc" };
             const int descIndex = std::clamp(settings->mapMode, 0, 2);
@@ -310,8 +333,6 @@ namespace SettingsMenu {
             ImGui::EndDisabled();
         }
         const bool mapOff = settings->mapMode == 2;
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.TabBeacons").c_str());
         {
@@ -322,8 +343,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 3);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.GlanceRadarHeader").c_str());
         {
@@ -333,8 +352,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 2);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.InspectModeHeader").c_str());
         {
@@ -344,8 +361,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 2);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.TabPathTracking").c_str());
         {
@@ -357,8 +372,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 4);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.DestinationRouteHeader").c_str());
         {
@@ -371,8 +384,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 5);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
 
         SectionLabel(LocalizationManager::Get("Settings.TabMap").c_str());
         {
@@ -382,9 +393,12 @@ namespace SettingsMenu {
                 { LocalizationManager::Get("Settings.ShowMarkerImages"), &settings->markerImageEnabled, mapOff },
                 { LocalizationManager::Get("Settings.ShowListPanel"),    &settings->listPanelEnabled,   mapOff },
                 { LocalizationManager::Get("Settings.ShowLocalMapLegend"), &settings->localLegendShown, mapOff },
+                { LocalizationManager::Get("Settings.EnableHoldRegions"), &settings->holdRegionsEnabled, mapOff },
             };
-            CheckboxFlow(items, 5);
+            CheckboxFlow(items, 6);
         }
+        SectionLabel(LocalizationManager::Get("Settings.SectionOverlays").c_str());
+        ImGui::Checkbox(LocalizationManager::Get("Settings.HideInBeastForm").c_str(), &settings->hideInBeastForm);
     }
 
     static void PanelHotkeys(Settings* settings) {
@@ -398,8 +412,6 @@ namespace SettingsMenu {
                       &settings->listPanelKey, &settings->listPanelModifier);
         RenderBindRow(settings, LocalizationManager::Get("Settings.PathTrackingKey").c_str(), "pathtrack",
                       &settings->pathTrackKey, &settings->pathTrackModifier);
-
-        ImGui::Spacing();
         SectionLabel(LocalizationManager::Get("Settings.SectionNavigationOverlay").c_str());
         RenderBindRow(settings, LocalizationManager::Get("Settings.InspectHold").c_str(), "inspect",
                       &settings->navInspectKey, &settings->navInspectModifier);
@@ -414,8 +426,7 @@ namespace SettingsMenu {
             ImGui::AlignTextToFramePadding();
             ImGui::Text("%s:", modeLabel == "Settings.InspectActivation" ? "Activation" : modeLabel.c_str());
             ImGui::SameLine(190.0f);
-            ImGui::SetNextItemWidth(140.0f);
-            if (ImGui::Combo("##inspect_activation", &settings->navInspectActivation, modes, IM_ARRAYSIZE(modes))) {
+            if (SettingsWidgets::SegmentedPicker("##inspect_activation", &settings->navInspectActivation, modes, IM_ARRAYSIZE(modes))) {
                 settings->Save();
             }
         }
@@ -423,21 +434,29 @@ namespace SettingsMenu {
                       &settings->navInspectModeToggleKey, &settings->navInspectModeToggleModifier);
         RenderBindRow(settings, LocalizationManager::Get("Settings.QuickMark").c_str(), "quickmark",
                       &settings->navQuickMarkKey, &settings->navQuickMarkModifier);
+        RenderBindRow(settings, LocalizationManager::Get("Settings.SetRoute").c_str(), "inspectroute",
+                      &settings->navInspectRouteKey, &settings->navInspectRouteModifier);
+        RenderBindRow(settings, LocalizationManager::Get("Settings.PreviousCategory").c_str(), "inspectpreviouscategory",
+                      &settings->navInspectPreviousCategoryKey, &settings->navInspectPreviousCategoryModifier);
+        RenderBindRow(settings, LocalizationManager::Get("Settings.NextCategory").c_str(), "inspectnextcategory",
+                      &settings->navInspectNextCategoryKey, &settings->navInspectNextCategoryModifier);
+
+        SectionLabel(LocalizationManager::Get("Settings.SectionShowHide").c_str());
         RenderBindRow(settings, LocalizationManager::Get("Settings.MiniRadarToggleKey").c_str(), "glancetoggle",
                       &settings->navGlanceToggleKey, &settings->navGlanceToggleModifier);
         RenderBindRow(settings, LocalizationManager::Get("Settings.LootBeamToggleKey").c_str(), "lootbeamtoggle",
                       &settings->lootBeamToggleKey, &settings->lootBeamToggleModifier);
         RenderBindRow(settings, LocalizationManager::Get("Settings.ToggleHUD").c_str(), "togglehud",
                       &settings->toggleHUDKey, &settings->toggleHUDModifier);
-
-        ImGui::Spacing();
         SectionLabel(LocalizationManager::Get("Settings.SectionLookPin").c_str());
         RenderBindRow(settings, LocalizationManager::Get("Settings.LookPinKey").c_str(), "lookpin",
                       &settings->lookPinKey, &settings->lookPinModifier);
+        RenderBindRow(settings, LocalizationManager::Get("Settings.TakePicture").c_str(), "takepicture",
+                      &settings->takePictureKey, &settings->takePictureModifier);
 
         ImGui::Spacing();
         ImGui::Separator();
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.Controller").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.Controller").c_str())) {
             RenderControllerInspectSettings(settings);
         }
     }
@@ -467,12 +486,6 @@ namespace SettingsMenu {
         flowNext(LocalizationManager::Get("Settings.Border"));
         MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.Border").c_str(), settings->borderColorR, settings->borderColorG,
                                settings->borderColorB, settings->borderColorA);
-        flowNext(LocalizationManager::Get("Settings.HighlightColor"));
-        MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.HighlightColor").c_str(), settings->highlightColorR,
-                               settings->highlightColorG, settings->highlightColorB, settings->highlightColorA);
-        flowNext(LocalizationManager::Get("Settings.TabColor"));
-        MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.TabColor").c_str(), settings->tabColorR, settings->tabColorG,
-                               settings->tabColorB, settings->tabColorA);
         static int s_pendingInterfaceScale = -1;
         if (s_pendingInterfaceScale < 0) {
             s_pendingInterfaceScale = settings->interfaceScale;
@@ -488,12 +501,6 @@ namespace SettingsMenu {
 
         ImGui::SliderFloat(LocalizationManager::Get("Settings.TitleScale").c_str(), &settings->titleScale, 0.5f, 1.35f, "%.2f");
         ImGui::SliderFloat(LocalizationManager::Get("Settings.BodyScale").c_str(),  &settings->bodyScale,  0.5f, 1.35f, "%.2f");
-        // Notes are free text and can run long, so they get their own scale,
-        // independent of Body Scale. Read live by HoverImageRenderer::Draw.
-        ImGui::SliderFloat(LocalizationManager::Get("Settings.NotesScale").c_str(), &settings->noteTextScale, 0.5f, 3.0f, "%.2f");
-
-        ImGui::Spacing();
-        ImGui::Separator();
         SectionLabel(LocalizationManager::Get("Settings.SectionBackgroundDesign").c_str());
         const FlowItem backgroundItems[] = {
             { LocalizationManager::Get("Settings.BgShadow"),    &settings->bgShadow },
@@ -505,7 +512,7 @@ namespace SettingsMenu {
         CheckboxFlow(backgroundItems, 5);
     }
 
-    static void PanelStatCard(Settings* settings);
+    static void PanelMapHover(Settings* settings);
     static void PanelMarkers(Settings* settings);
     static void PanelMarkerImages(Settings* settings);
 
@@ -564,8 +571,77 @@ namespace SettingsMenu {
 
     static void PanelMap(Settings* settings) {
         ImGui::Checkbox(LocalizationManager::Get("Settings.ShareDestination").c_str(), &settings->navShareDestination);
+        ImGui::SliderFloat(LocalizationManager::Get("Settings.PanelOpenDelay").c_str(), &settings->panelOpenDelay, 0.0f, 3.0f, "%.1f s");
+        const std::string onOpenDisc     = LocalizationManager::Get("Settings.PanelOnOpenDisc");
+        const std::string onOpenStrip    = LocalizationManager::Get("Settings.PanelOnOpenStrip");
+        const std::string onOpenExpanded = LocalizationManager::Get("Settings.PanelOnOpenExpanded");
+        const std::string onOpenMinimal  = LocalizationManager::Get("Settings.PanelOnOpenMinimal");
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.PanelStyleHeader").c_str())) {
+            ImGui::Indent();
+            const std::string bgColor = LocalizationManager::Get("Settings.PanelBgColor");
+            const std::string bgImage = LocalizationManager::Get("Settings.PanelBgImage");
+            const std::string bgGilded = LocalizationManager::Get("Settings.PanelBgGilded");
+            const char* bgModes[] = { bgColor.c_str(), bgImage.c_str(), bgGilded.c_str() };
+            SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.PanelBackground").c_str(), &settings->panelBgMode, bgModes, 3);
+            if (settings->panelBgMode == static_cast<int>(Settings::PanelBg::Image)) {
+                RenderBackgroundPicker("##panelStyleBgPicker", settings->panelBgIndex, BackgroundManager::Type::ListPanel);
+            } else {
+                ImGui::Checkbox(LocalizationManager::Get("Settings.CustomPanelColors").c_str(), &settings->panelCustomColors);
+                if (settings->panelCustomColors) {
+                    ImGui::Indent();
+                    MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Background") + "##panelStyle").c_str(),
+                        settings->panelBgR, settings->panelBgG, settings->panelBgB, settings->panelBgA);
+                    MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Border") + "##panelStyle").c_str(),
+                        settings->panelBorderR, settings->panelBorderG, settings->panelBorderB, settings->panelBorderA);
+                    MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.TitleColor") + "##panelStyle").c_str(),
+                        settings->panelTitleR, settings->panelTitleG, settings->panelTitleB);
+                    MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.BodyColor") + "##panelStyle").c_str(),
+                        settings->panelBodyR, settings->panelBodyG, settings->panelBodyB);
+                    MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.IconTint") + "##panelStyle").c_str(),
+                        settings->panelIconTintR, settings->panelIconTintG, settings->panelIconTintB, settings->panelIconTintA);
+                    ImGui::Unindent();
+                }
+            }
+            MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.HighlightColor") + "##panelStyle").c_str(),
+                settings->highlightColorR, settings->highlightColorG, settings->highlightColorB, settings->highlightColorA);
+            ImGui::SameLine();
+            MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.TabColor") + "##panelStyle").c_str(),
+                settings->tabColorR, settings->tabColorG, settings->tabColorB, settings->tabColorA);
+            const std::string foldDefault = LocalizationManager::Get("Settings.CollapsedDefault");
+            const std::string foldBanner = LocalizationManager::Get("Settings.CollapsedBanner");
+            const char* foldStyles[] = { foldDefault.c_str(), foldBanner.c_str() };
+            SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.CollapsedStyle").c_str(), &settings->panelCollapsedStyle, foldStyles, 2);
+
+            SectionLabel(LocalizationManager::Get("Settings.SectionIconDesign").c_str());
+            const FlowItem iconEffects[] = {
+                { LocalizationManager::Get("Settings.Icons3D") + "##panelStyle",  &settings->legendIcon3D },
+                { LocalizationManager::Get("Settings.BgShadow") + "##panelStyle", &settings->legendIconShadow },
+                { LocalizationManager::Get("Settings.IconGlow") + "##panelStyle", &settings->legendIconGlow },
+                { LocalizationManager::Get("Settings.IconGloss") + "##panelStyle", &settings->legendIconGloss },
+            };
+            CheckboxFlow(iconEffects, 4);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.LegendIconSize") + "##panelStyle").c_str(), &settings->legendIconSizePct, 50, 400, "%d%%");
+            ImGui::Checkbox(LocalizationManager::Get("Settings.LegendIconDiscs").c_str(), &settings->legendIconDiscs);
+            if (settings->legendIconDiscs) {
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendDiscColor") + "##panelStyle").c_str(),
+                                       settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendRingColor") + "##panelStyle").c_str(),
+                                       settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
+            }
+            ImGui::Unindent();
+        }
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.LegendHeader").c_str())) {
+            ImGui::Indent();
+            const char* legendOnOpen[] = { onOpenDisc.c_str(), onOpenStrip.c_str(), onOpenExpanded.c_str() };
+            SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.PanelOnOpen") + "##legend").c_str(),
+                                             &settings->legendOnOpen, legendOnOpen, IM_ARRAYSIZE(legendOnOpen));
+            ImGui::Unindent();
+        }
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.ListPanelHeader").c_str())) {
             ImGui::Indent();
+            const char* listOnOpen[] = { onOpenDisc.c_str(), onOpenMinimal.c_str(), onOpenExpanded.c_str() };
+            SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.PanelOnOpen") + "##list").c_str(),
+                                             &settings->listPanelOnOpen, listOnOpen, IM_ARRAYSIZE(listOnOpen));
             ImGui::SliderInt(LocalizationManager::Get("Settings.Width").c_str(), &settings->listPanelWidth, 200, 600);
             ImGui::SliderInt(LocalizationManager::Get("Settings.MinHeightPct").c_str(), &settings->listPanelMinHeightPct, 0, 95, "%d%%");
             ImGui::SliderInt(LocalizationManager::Get("Settings.MaxHeightPct").c_str(), &settings->listPanelMaxHeightPct, 30, 95, "%d%%");
@@ -577,53 +653,45 @@ namespace SettingsMenu {
                 ImGui::Checkbox(LocalizationManager::Get("Settings.ShowCompanions").c_str(), &settings->listShowCompanions);
             }
             ImGui::Checkbox(LocalizationManager::Get("Settings.ShowActiveQuests").c_str(), &settings->listShowActiveQuests);
-
-            ImGui::Spacing();
-            ImGui::Checkbox(LocalizationManager::Get("Settings.CustomBg").c_str(),
-                            &settings->listPanelUseCustomBg);
-            if (settings->listPanelUseCustomBg) {
-                ImGui::SameLine();
-                RenderBackgroundPicker("ListPanelBgPicker", settings->listPanelBgIndex,
-                                       BackgroundManager::Type::ListPanel);
-            }
+            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowHolds").c_str(), &settings->listShowHolds);
             ImGui::Unindent();
         }
-
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.LegendHeader").c_str())) {
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.MapHoverHeader").c_str())) {
             ImGui::Indent();
-            const std::string bgGlobal = LocalizationManager::Get("Settings.LegendBgGlobal");
-            const std::string bgOwn    = LocalizationManager::Get("Settings.LegendBgOwn");
-            const std::string bgImage  = LocalizationManager::Get("Settings.LegendBgImage");
-            const std::string bgNone   = LocalizationManager::Get("Settings.LegendBgNone");
-            const char* bgModes[] = { bgGlobal.c_str(), bgOwn.c_str(), bgImage.c_str(), bgNone.c_str() };
-            ImGui::Combo(LocalizationManager::Get("Settings.LegendBackground").c_str(), &settings->legendBgMode,
-                         bgModes, IM_ARRAYSIZE(bgModes));
-            if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::OwnColor)) {
-                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Background") + "##legend").c_str(),
-                                       settings->legendBgR, settings->legendBgG, settings->legendBgB, settings->legendBgA);
-                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Border") + "##legend").c_str(),
-                                       settings->legendBorderR, settings->legendBorderG, settings->legendBorderB,
-                                       settings->legendBorderA);
-            } else if (settings->legendBgMode == static_cast<int>(Settings::LegendBg::Image)) {
-                RenderBackgroundPicker("LegendBgPicker", settings->legendBgIndex,
-                                       BackgroundManager::Type::ListPanel);
-            }
-            MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.LegendTextColor") + "##legend").c_str(),
-                                   settings->legendTextR, settings->legendTextG, settings->legendTextB);
-            ImGui::SliderInt((LocalizationManager::Get("Settings.LegendIconSize") + "##legend").c_str(), &settings->legendIconSizePct, 50, 400, "%d%%");
-            ImGui::Checkbox(LocalizationManager::Get("Settings.LegendIconDiscs").c_str(), &settings->legendIconDiscs);
-            if (settings->legendIconDiscs) {
-                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendDiscColor") + "##legend").c_str(),
-                                       settings->legendDiscR, settings->legendDiscG, settings->legendDiscB, settings->legendDiscA);
-                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.LegendRingColor") + "##legend").c_str(),
-                                       settings->legendRingR, settings->legendRingG, settings->legendRingB, settings->legendRingA);
-            }
+            PanelMapHover(settings);
             ImGui::Unindent();
         }
-
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.StatCardHeader").c_str())) {
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.HoldMapHeader").c_str())) {
             ImGui::Indent();
-            PanelStatCard(settings);
+            ImGui::BeginDisabled(!settings->holdRegionsEnabled);
+            const std::string optOff     = LocalizationManager::Get("Settings.HoldOptOff");
+            const std::string optHovered = LocalizationManager::Get("Settings.HoldOptHovered");
+            const std::string optAll     = LocalizationManager::Get("Settings.HoldOptAll");
+            const char* holdOptions[] = { optOff.c_str(), optHovered.c_str(), optAll.c_str() };
+
+            ImGui::Checkbox((LocalizationManager::Get("Settings.HoldShowOnFlatMaps") + "##hold").c_str(), &settings->holdShowOnFlatMaps);
+            SectionLabel(LocalizationManager::Get("Settings.HoldSectionAreas").c_str());
+            const std::string colourPastel   = LocalizationManager::Get("Settings.HoldColourPastel");
+            const std::string colourHeraldic = LocalizationManager::Get("Settings.HoldColourHeraldic");
+            const std::string colourSingle   = LocalizationManager::Get("Settings.HoldColourSingle");
+            const char* colourStyles[] = { colourPastel.c_str(), colourHeraldic.c_str(), colourSingle.c_str() };
+            SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.HoldColourStyle") + "##hold").c_str(), &settings->holdColourStyle, colourStyles, IM_ARRAYSIZE(colourStyles));
+            ImGui::SliderInt((LocalizationManager::Get("Settings.HoldTintStrength") + "##hold").c_str(), &settings->holdTintStrength, 0, 100);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.HoldAreaStrength") + "##hold").c_str(), &settings->holdAreaStrength, 0, 100);
+
+            SectionLabel(LocalizationManager::Get("Settings.HoldSectionBorders").c_str());
+            SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.HoldBorders") + "##hold").c_str(), &settings->holdBorders, holdOptions, IM_ARRAYSIZE(holdOptions));
+            if (settings->holdBorders != 0) {
+                ImGui::SliderInt((LocalizationManager::Get("Settings.HoldBorderWidth") + "##hold").c_str(), &settings->holdBorderWidth, 1, 5);
+                const std::string borderSolid = LocalizationManager::Get("Settings.HoldBorderSolid");
+                const std::string borderGlow  = LocalizationManager::Get("Settings.HoldBorderGlow");
+                const char* borderStyles[] = { borderSolid.c_str(), borderGlow.c_str() };
+                SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.HoldBorderStyle") + "##hold").c_str(), &settings->holdBorderStyle, borderStyles, IM_ARRAYSIZE(borderStyles));
+            }
+
+            SectionLabel(LocalizationManager::Get("Settings.HoldSectionNames").c_str());
+            SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.HoldShowNames") + "##hold").c_str(), &settings->holdShowNames, holdOptions, IM_ARRAYSIZE(holdOptions));
+            ImGui::EndDisabled();
             ImGui::Unindent();
         }
 
@@ -638,6 +706,9 @@ namespace SettingsMenu {
             ImGui::Checkbox(LocalizationManager::Get("Settings.Icons3D").c_str(), &settings->iconFx3D);
             ImGui::SameLine();
             ImGui::Checkbox((LocalizationManager::Get("Settings.BgShadow") + "##IconShadow").c_str(), &settings->iconShadow);
+            SectionLabel(LocalizationManager::Get("Settings.SectionCustomCardPlacement").c_str());
+            ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetX") + "##hover").c_str(), &settings->markerHoverOffsetX, -300, 300);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetY") + "##hover").c_str(), &settings->markerHoverOffsetY, -300, 300);
             ImGui::Unindent();
         }
 
@@ -646,31 +717,58 @@ namespace SettingsMenu {
             PanelMarkers(settings);
             ImGui::Unindent();
         }
+    }
 
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.MarkerImagesHeader").c_str())) {
-            ImGui::Indent();
-            PanelMarkerImages(settings);
-            ImGui::Unindent();
+    static void PanelMapHover(Settings* settings) {
+        ImGui::SliderInt(LocalizationManager::Get("Settings.HoverRange").c_str(), &settings->markerHoverRange, 0, 150);
+
+        SectionLabel(LocalizationManager::Get("Settings.SectionVanillaCardPlacement").c_str());
+        const std::string cardName = LocalizationManager::Get("Settings.HoverCardName");
+        const std::string cardFull = LocalizationManager::Get("Settings.HoverCardFull");
+        const char* cardModes[] = { cardName.c_str(), cardFull.c_str() };
+        int cardChoice = settings->statCardMode - 1;
+        SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.HoverCard").c_str(), &cardChoice, cardModes, 2);
+        settings->statCardMode = cardChoice + 1;
+        const std::string anchorTop    = LocalizationManager::Get("Settings.AnchorTop");
+        const std::string anchorBottom = LocalizationManager::Get("Settings.AnchorBottom");
+        const std::string anchorLeft   = LocalizationManager::Get("Settings.AnchorLeft");
+        const std::string anchorRight  = LocalizationManager::Get("Settings.AnchorRight");
+        const char* anchors[] = { anchorTop.c_str(), anchorBottom.c_str(), anchorLeft.c_str(), anchorRight.c_str() };
+        SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.Anchor").c_str(), &settings->statCardAnchor, anchors, IM_ARRAYSIZE(anchors));
+        ImGui::SliderInt(LocalizationManager::Get("Settings.OffsetX").c_str(), &settings->statCardOffsetX, -300, 300);
+        ImGui::SliderInt(LocalizationManager::Get("Settings.OffsetY").c_str(), &settings->statCardOffsetY, -300, 300);
+        if (settings->HoverMinimalAtPin()) {
+            MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Background") + "##minimalCard").c_str(),
+                 settings->minimalBgR, settings->minimalBgG, settings->minimalBgB, settings->minimalBgA);
+            ImGui::SameLine();
+            MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Border") + "##minimalCard").c_str(),
+                 settings->minimalBorderR, settings->minimalBorderG, settings->minimalBorderB, settings->minimalBorderA);
+            ImGui::SameLine();
+            MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.TextColor") + "##minimalCard").c_str(),
+                 settings->minimalTextR, settings->minimalTextG, settings->minimalTextB, settings->minimalTextA);
         }
-
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.LocalMapLookHeader").c_str())) {
+        if (settings->statCardMode == 2) {
+            ImGui::Checkbox(LocalizationManager::Get("Settings.CustomCardColors").c_str(), &settings->cardCustomColors);
+            if (settings->cardCustomColors) {
             ImGui::Indent();
-            ImGui::Checkbox((LocalizationManager::Get("Settings.LookSharpFraming") + "##look").c_str(), &settings->navLookSharpFraming);
-            ImGui::BeginDisabled(!settings->navLookSharpFraming);
-            ImGui::SliderFloat((LocalizationManager::Get("Settings.LookFramingStrength") + "##look").c_str(), &settings->navLookFramingStrength, 0.0f, 1.0f, "%.2f");
-            ImGui::EndDisabled();
-            ImGui::Checkbox((LocalizationManager::Get("Settings.LookFloorSlice") + "##look").c_str(), &settings->navFloorSlice);
-            ImGui::BeginDisabled(!settings->navFloorSlice);
-            ImGui::SliderFloat((LocalizationManager::Get("Settings.LookFloorSliceHeight") + "##look").c_str(), &settings->navFloorSliceAboveUnits, 100.0f, 2000.0f, "%.0f");
-            ImGui::EndDisabled();
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Background") + "##fullCard").c_str(),
+                    settings->cardBgR, settings->cardBgG, settings->cardBgB, settings->cardBgA);
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.BorderTint") + "##fullCard").c_str(),
+                    settings->cardBorderR, settings->cardBorderG, settings->cardBorderB, settings->cardBorderA);
+                MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.TitleColor") + "##fullCard").c_str(),
+                    settings->cardTitleR, settings->cardTitleG, settings->cardTitleB);
+                MapDraw::ColorEdit3Hex((LocalizationManager::Get("Settings.BodyColor") + "##fullCard").c_str(),
+                    settings->cardBodyR, settings->cardBodyG, settings->cardBodyB);
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.IconTint") + "##fullCard").c_str(),
+                    settings->cardIconTintR, settings->cardIconTintG, settings->cardIconTintB, settings->cardIconTintA);
             ImGui::Unindent();
         }
     }
+        if (settings->statCardMode == 2) {
+            PanelMarkerImages(settings);
+        }
 
-    static void PanelStatCard(Settings* settings) {
-        ImGui::Checkbox(LocalizationManager::Get("Settings.ShowMeta").c_str(), &settings->statCardShowDetails);
-        ImGui::Indent();
-        ImGui::BeginDisabled(!settings->statCardShowDetails);
+        const bool fullCard = settings->statCardMode == 2;
         const FlowItem rowItems[] = {
             { LocalizationManager::Get("Settings.StatCardRowType"),       &settings->statCardShowType },
             { LocalizationManager::Get("Settings.StatCardRowHold"),       &settings->statCardShowHold },
@@ -684,32 +782,40 @@ namespace SettingsMenu {
             { LocalizationManager::Get("Settings.StatCardRowSpouse"),     &settings->statCardShowSpouse },
             { LocalizationManager::Get("Settings.StatCardRowCompanions"), &settings->statCardShowCompanions },
         };
-        CheckboxFlow(rowItems, 11);
+        if (fullCard) CheckboxFlow(rowItems, 11);
         const std::string unitMetric   = LocalizationManager::Get("Settings.DistanceUnitsMetric");
         const std::string unitImperial = LocalizationManager::Get("Settings.DistanceUnitsImperial");
         const char* distanceUnits[] = { unitMetric.c_str(), unitImperial.c_str() };
-        ImGui::Combo(LocalizationManager::Get("Settings.DistanceUnits").c_str(), &settings->statCardDistanceUnits, distanceUnits, IM_ARRAYSIZE(distanceUnits));
-        ImGui::EndDisabled();
-        ImGui::Unindent();
-        ImGui::Spacing();
-        SectionLabel(LocalizationManager::Get("Settings.SectionVanillaCardPlacement").c_str());
-        // Direction the card sits from the hovered VANILLA marker. Offsets nudge
-        // on top. Read live by HoverImageRenderer::Draw.
-        const std::string anchorTop    = LocalizationManager::Get("Settings.AnchorTop");
-        const std::string anchorBottom = LocalizationManager::Get("Settings.AnchorBottom");
-        const std::string anchorLeft   = LocalizationManager::Get("Settings.AnchorLeft");
-        const std::string anchorRight  = LocalizationManager::Get("Settings.AnchorRight");
-        const char* anchors[] = { anchorTop.c_str(), anchorBottom.c_str(), anchorLeft.c_str(), anchorRight.c_str() };
-        ImGui::Combo(LocalizationManager::Get("Settings.Anchor").c_str(), &settings->statCardAnchor, anchors, IM_ARRAYSIZE(anchors));
-        ImGui::SliderInt(LocalizationManager::Get("Settings.OffsetX").c_str(), &settings->statCardOffsetX, -300, 300);
-        ImGui::SliderInt(LocalizationManager::Get("Settings.OffsetY").c_str(), &settings->statCardOffsetY, -300, 300);
-        ImGui::SliderInt(LocalizationManager::Get("Settings.HoverRange").c_str(), &settings->markerHoverRange, 0, 150);
+        SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.DistanceUnits").c_str(), &settings->statCardDistanceUnits, distanceUnits, IM_ARRAYSIZE(distanceUnits));
+        if (fullCard) ImGui::SliderFloat(LocalizationManager::Get("Settings.NotesScale").c_str(), &settings->noteTextScale, 0.5f, 3.0f, "%.2f");
 
-        ImGui::Spacing();
-        ImGui::Separator();
-        SectionLabel(LocalizationManager::Get("Settings.SectionCustomCardPlacement").c_str());
-        ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetX") + "##hover").c_str(), &settings->markerHoverOffsetX, -300, 300);
-        ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetY") + "##hover").c_str(), &settings->markerHoverOffsetY, -300, 300);
+        SectionLabel(LocalizationManager::Get("Settings.HoldSectionBanner").c_str());
+        ImGui::Checkbox(LocalizationManager::Get("Settings.ShowHoldBanner").c_str(), &settings->holdBannerEnabled);
+        if (settings->holdBannerEnabled) {
+            ImGui::SameLine();
+            ImGui::Checkbox(LocalizationManager::Get("Settings.HoldHeaderIcons").c_str(), &settings->holdHeaderIcons);
+            if (settings->holdHeaderIcons) {
+                ImGui::SliderInt((LocalizationManager::Get("Settings.HoldHeaderIconSize") + "##holdHeader").c_str(), &settings->holdHeaderIconPct, 50, 200, "%d%%");
+                MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.IconTint") + "##holdHeader").c_str(),
+                    settings->holdHeaderIconR, settings->holdHeaderIconG, settings->holdHeaderIconB, settings->holdHeaderIconA);
+                const FlowItem bannerIconEffects[] = {
+                    { LocalizationManager::Get("Settings.Icons3D") + "##holdHeader",   &settings->holdHeaderIcon3D },
+                    { LocalizationManager::Get("Settings.BgShadow") + "##holdHeader",  &settings->holdHeaderIconShadow },
+                    { LocalizationManager::Get("Settings.IconGlow") + "##holdHeader",  &settings->holdHeaderIconGlow },
+                    { LocalizationManager::Get("Settings.IconGloss") + "##holdHeader", &settings->holdHeaderIconGloss },
+                };
+                CheckboxFlow(bannerIconEffects, 4);
+            }
+        }
+        if (settings->holdBannerEnabled) {
+            ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetX") + "##holdBanner").c_str(), &settings->holdBannerOffsetX, -1000, 1000);
+            ImGui::SliderInt((LocalizationManager::Get("Settings.OffsetY") + "##holdBanner").c_str(), &settings->holdBannerOffsetY, 0, 1000);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.CustomBannerColor").c_str(), &settings->holdBannerCustomColor);
+            if (settings->holdBannerCustomColor) {
+                MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.HoldBannerBgColor").c_str(), settings->holdBannerBgR, settings->holdBannerBgG,
+                    settings->holdBannerBgB, settings->holdBannerBgA);
+            }
+        }
 
     }
 
@@ -729,9 +835,6 @@ namespace SettingsMenu {
             };
             CheckboxFlow(items, 2);
         }
-        ImGui::Spacing();
-
-        ImGui::Separator();
         SectionLabel(LocalizationManager::Get("Settings.SectionCurrentPositionPulse").c_str());
         ImGui::Checkbox(LocalizationManager::Get("Settings.EnablePulse").c_str(), &settings->pathPulseEnabled);
         MapDraw::ColorEdit3Hex(LocalizationManager::Get("Settings.PulseColor").c_str(), settings->pathPulseColorR, settings->pathPulseColorG,
@@ -758,13 +861,51 @@ namespace SettingsMenu {
         }
     }
 
+    static void EntityColumns(Settings* settings) {
+        const std::string radarLabel   = LocalizationManager::Get("Settings.ColumnRadar");
+        const std::string inspectLabel = LocalizationManager::Get("Settings.ColumnInspect");
+        const float spacing  = ImGui::GetStyle().ItemSpacing.x;
+        const float box      = ImGui::GetFrameHeight();
+        const float radarW   = std::max(box, ImGui::CalcTextSize(radarLabel.c_str()).x) + spacing;
+        const float inspectW = std::max(box, ImGui::CalcTextSize(inspectLabel.c_str()).x) + spacing;
+        const float startX   = ImGui::GetCursorPosX();
+
+        ImGui::TextDisabled("%s", radarLabel.c_str());
+        ImGui::SameLine(startX + radarW);
+        ImGui::TextDisabled("%s", inspectLabel.c_str());
+
+        for (const auto& group : RadarEntityRows::kGroups) {
+            SectionLabel(LocalizationManager::Get(group.labelKey).c_str());
+            for (int i = 0; i < group.count; ++i) {
+                const auto& row = group.rows[i];
+                ImGui::PushID(row.labelKey);
+                ImGui::Checkbox("##radar", &(settings->*row.radar));
+                ImGui::SameLine(startX + radarW);
+                ImGui::Checkbox("##inspect", &(settings->*row.inspect));
+                ImGui::SameLine(startX + radarW + inspectW);
+                ImGui::TextUnformatted(LocalizationManager::Get(row.labelKey).c_str());
+                ImGui::PopID();
+            }
+        }
+    }
+
     static void PanelRadarInspect(Settings* settings) {
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.SectionGeneral").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        constexpr float kLabelShare = 0.42f;
+        ImGui::PushItemWidth(-ImGui::GetContentRegionAvail().x * kLabelShare);
+
+        SectionLabel(LocalizationManager::Get("Settings.SectionHUD").c_str());
+        {
+            const FlowItem items[] = {
+                { LocalizationManager::Get("Settings.HideCompass"),      &settings->navHideCompass },
+                { LocalizationManager::Get("Settings.HideCNOQuestList"), &settings->navHideCNOQuestList },
+            };
+            CheckboxFlow(items, 2);
+        }
+        ImGui::Spacing();
+
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.BothViewsHeader").c_str())) {
             ImGui::Indent();
-            ImGui::Checkbox(LocalizationManager::Get("Settings.HideInBeastForm").c_str(),
-                            &settings->hideInBeastForm);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.EntitiesRequireLOS").c_str(), &settings->navEntityRequireLOS);
-            ImGui::Spacing();
+            SectionLabel(LocalizationManager::Get("Settings.SectionVisibility").c_str());
             {
                 float rangeMeters = settings->navMarkerRange / Settings::kUnitsPerMeter;
                 // Label reads with its value: "Show Markers Within  1000 m".
@@ -775,69 +916,8 @@ namespace SettingsMenu {
             // Count cap on active quest markers (both views). 0 = none. Visible
             // and nearby targets get the slots first; this is not a distance gate.
             ImGui::SliderInt(LocalizationManager::Get("Settings.MaxQuestMarkers").c_str(), &settings->navMaxQuestMarkers, 0, 10);
-            {
-                const std::string unlimitedLabel = LocalizationManager::Get("Settings.Unlimited");
-                ImGui::SliderInt(LocalizationManager::Get("Settings.MaxCustomMarkers").c_str(), &settings->navMaxCustomMarkers, 0, 30,
-                                 settings->navMaxCustomMarkers == 0 ? unlimitedLabel.c_str() : "%d");
-            }
-            ImGui::Checkbox(LocalizationManager::Get("Settings.HideCompass").c_str(), &settings->navHideCompass);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.HideCNOQuestList").c_str(), &settings->navHideCNOQuestList);
-            ImGui::Unindent();
-        }
 
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.SectionRimMarkers").c_str())) {
-            ImGui::Indent();
-            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowRimMarkers").c_str(), &settings->navRimMarkersEnabled);
-            ImGui::BeginDisabled(!PNGIIBridge::HasDoorDestinations());
-            ImGui::Checkbox(LocalizationManager::Get("Settings.DoorDestinationIcons").c_str(), &settings->navDoorDestinationIcons);
-            ImGui::EndDisabled();
-            ImGui::BeginDisabled(!settings->navRimMarkersEnabled);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.HideMapMarkersInCombat").c_str(), &settings->navRimMarkersHideInCombat);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.RimShowUndiscovered").c_str(), &settings->navRimShowUndiscovered);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.RimPngiiColors").c_str(), &settings->navRimPngiiColors);
-            {
-                float rangeMeters = settings->navRimMarkerRange / Settings::kUnitsPerMeter;
-                if (ImGui::SliderFloat((LocalizationManager::Get("Settings.ShowMarkersWithin") + "##rim").c_str(), &rangeMeters, 50.0f, 2000.0f, "%.0f m")) {
-                    settings->navRimMarkerRange = rangeMeters * Settings::kUnitsPerMeter;
-                }
-            }
-            ImGui::SliderInt(LocalizationManager::Get("Settings.MaxRimMarkers").c_str(), &settings->navMaxRimMarkers, 1, 30);
-            ImGui::Spacing();
-            ImGui::TextUnformatted(LocalizationManager::Get("Settings.RimCategories").c_str());
-            {
-                std::vector<FlowItem> items;
-                items.reserve(std::size(settings->navRimMode));
-                for (std::size_t i = 0; i < std::size(settings->navRimMode); ++i) {
-                    const auto* name = MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
-                    items.push_back({ LocalizationManager::Get(std::string("FilterMode.") + name) + "##Rim" + name,
-                                      &settings->navRimMode[i] });
-                }
-                CheckboxFlow(items.data(), static_cast<int>(items.size()));
-            }
-            ImGui::EndDisabled();
-            ImGui::Unindent();
-        }
-
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.EntityIconStyle").c_str())) {
-            ImGui::Indent();
-            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.Background").c_str(),
-                                   settings->navEntityIconBgR, settings->navEntityIconBgG,
-                                   settings->navEntityIconBgB, settings->navEntityIconBgA);
-            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.Border").c_str(),
-                                   settings->navEntityIconBorderR, settings->navEntityIconBorderG,
-                                   settings->navEntityIconBorderB, settings->navEntityIconBorderA);
-            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.IconTint").c_str(),
-                                   settings->navEntityIconTintR, settings->navEntityIconTintG,
-                                   settings->navEntityIconTintB, settings->navEntityIconTintA);
-            ImGui::SliderFloat(LocalizationManager::Get("Settings.Padding").c_str(),
-                               &settings->navEntityIconPadding, 0.0f, 8.0f, "%.1f px");
-            ImGui::Checkbox(LocalizationManager::Get("Settings.Icons3D").c_str(), &settings->navEntityIcon3D);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.BgShadow").c_str(), &settings->navEntityIconShadow);
-            ImGui::Unindent();
-        }
-
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.ActorsHeader").c_str())) {
-            ImGui::Indent();
+            SectionLabel(LocalizationManager::Get("Settings.ActorsHeader").c_str());
             {
                 const FlowItem items[] = {
                     { LocalizationManager::Get("Settings.ShowAllies"),      &settings->navActorShowAlly },
@@ -847,44 +927,76 @@ namespace SettingsMenu {
                 };
                 CheckboxFlow(items, 4);
             }
-            ImGui::BeginDisabled(!settings->navActorShowHostile);
-            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowEnemiesOnRim").c_str(), &settings->navActorHostilesOnRim);
-            ImGui::EndDisabled();
-            // Live-track range: actor dots move in real time inside this radius,
-            // freeze + fade outside it.
             ImGui::SliderFloat(LocalizationManager::Get("Settings.DetectionRange").c_str(), &settings->navActorProximityUnits, 200.0f, 4000.0f, "%.0f");
-            ImGui::BeginDisabled(!settings->navActorShowHostile || !settings->navActorHostilesOnRim);
-            ImGui::SliderFloat(LocalizationManager::Get("Settings.EnemyRange").c_str(), &settings->navActorHostileRangeUnits, 200.0f, 8000.0f, "%.0f");
-            ImGui::Checkbox(LocalizationManager::Get("Settings.EnemyThreatArcs").c_str(), &settings->navActorHostileArcs);
-            ImGui::BeginDisabled(!settings->navActorHostileArcs);
-            ImGui::SliderInt(LocalizationManager::Get("Settings.ArcMergeAngle").c_str(), &settings->navActorHostileArcMergeAngle, 5, 45);
-            ImGui::SliderInt(LocalizationManager::Get("Settings.ArcMinEnemies").c_str(), &settings->navActorHostileArcMinEnemies, 2, 10);
+
+            SectionLabel(LocalizationManager::Get("Settings.EntityIconStyle").c_str());
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.Background").c_str(),
+                                   settings->navEntityIconBgR, settings->navEntityIconBgG,
+                                   settings->navEntityIconBgB, settings->navEntityIconBgA);
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.Border").c_str(),
+                                   settings->navEntityIconBorderR, settings->navEntityIconBorderG,
+                                   settings->navEntityIconBorderB, settings->navEntityIconBorderA);
+            MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.IconTint").c_str(),
+                                   settings->navEntityIconTintR, settings->navEntityIconTintG,
+                                   settings->navEntityIconTintB, settings->navEntityIconTintA);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.Icons3D").c_str(), &settings->navEntityIcon3D);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.BgShadow").c_str(), &settings->navEntityIconShadow);
+            ImGui::BeginDisabled(!PNGIIBridge::HasDoorDestinations());
+            ImGui::Checkbox(LocalizationManager::Get("Settings.DoorDestinationIcons").c_str(), &settings->navDoorDestinationIcons);
             ImGui::EndDisabled();
+
+            SectionLabel(LocalizationManager::Get("Settings.RadarMapImageHeader").c_str());
+            ImGui::TextDisabled("%s", LocalizationManager::Get("Settings.RadarMapImageDesc").c_str());
+            ImGui::Checkbox((LocalizationManager::Get("Settings.LookFloorSlice") + "##look").c_str(), &settings->navFloorSlice);
+            ImGui::TextDisabled("%s", LocalizationManager::Get("Settings.LookFloorSliceDesc").c_str());
+            ImGui::BeginDisabled(!settings->navFloorSlice);
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.LookFloorSliceHeight") + "##look").c_str(), &settings->navFloorSliceAboveUnits, 100.0f, 2000.0f, "%.0f");
             ImGui::EndDisabled();
             ImGui::Unindent();
         }
 
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.GlanceRadarHeader").c_str())) {
             ImGui::Indent();
+            int radarLayout = settings->MatchingGlanceLayout();
+            {
+                const std::string classic = LocalizationManager::Get("Settings.GlanceLayoutClassic");
+                const std::string ring = LocalizationManager::Get("Settings.GlanceLayoutRing");
+                const char* layouts[] = { classic.c_str(), ring.c_str() };
+                if (SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.GlanceLayout").c_str(), &radarLayout, layouts, Settings::kLayoutCount)) {
+                    settings->ApplyGlanceLayout(radarLayout);
+                }
+            }
+            ImGui::Spacing();
+
+            {
+                const FlowItem items[] = {
+                    { LocalizationManager::Get("Settings.ShowIndoors") + "##glance",  &settings->navGlanceInteriorVisible },
+                    { LocalizationManager::Get("Settings.ShowOutdoors") + "##glance", &settings->navGlanceExteriorVisible },
+                    { LocalizationManager::Get("Settings.ShowTrail") + "##glance",    &settings->navGlanceShowTrail, !settings->enablePathTracking },
+                    { LocalizationManager::Get("Settings.ShowRoute") + "##glance",    &settings->navRouteShowRadar, !settings->navRouteEnabled },
+                };
+                CheckboxFlow(items, 4);
+            }
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionDisplay").c_str());
             ImGui::SliderInt((LocalizationManager::Get("Settings.Size") + "##glance").c_str(), &settings->navGlanceSize, 100, 500);
             {
                 const std::string circle = LocalizationManager::Get("Settings.Circle");
                 const std::string square = LocalizationManager::Get("Settings.Square");
                 const char* shapes[] = { circle.c_str(), square.c_str() };
-                ImGui::Combo(LocalizationManager::Get("Settings.GlanceShape").c_str(),
+                SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.GlanceShape").c_str(),
                              &settings->navGlanceShape, shapes, IM_ARRAYSIZE(shapes));
             }
             {
                 const std::string fixedNorth = LocalizationManager::Get("Settings.GlanceFixedNorth");
                 const std::string followCamera = LocalizationManager::Get("Settings.GlanceFollowCamera");
                 const char* orientations[] = { fixedNorth.c_str(), followCamera.c_str() };
-                ImGui::Combo(LocalizationManager::Get("Settings.GlanceOrientation").c_str(),
+                SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.GlanceOrientation").c_str(),
                              &settings->navGlanceOrientation, orientations, IM_ARRAYSIZE(orientations));
             }
             // World units from disc center to rim. Smaller = zoomed in; also
             // tightens the snapshot frustum pad so the backdrop sharpens.
             ImGui::SliderFloat((LocalizationManager::Get("Settings.ZoomMap") + "##glance").c_str(), &settings->navGlanceRangeUnits, 400.0f, 3000.0f, "%.0f");
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.ZoomMapIndoors") + "##glance").c_str(), &settings->navGlanceRangeIndoorUnits, 400.0f, 3000.0f, "%.0f");
 
             {
                 const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -901,9 +1013,12 @@ namespace SettingsMenu {
             }
 
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionRim").c_str());
+            ImGui::Checkbox((LocalizationManager::Get("Settings.GildedFrame") + "##glance").c_str(), &settings->navGlanceGilded);
+            ImGui::BeginDisabled(settings->navGlanceGilded);
             MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.GlanceBorderColor").c_str(),
                                    settings->navGlanceBorderR, settings->navGlanceBorderG,
                                    settings->navGlanceBorderB, settings->navGlanceBorderA);
+            ImGui::EndDisabled();
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceRimBand").c_str(), &settings->navGlanceRimBand);
             ImGui::BeginDisabled(!settings->navGlanceRimBand);
             MapDraw::ColorEdit4Hex(LocalizationManager::Get("Settings.GlanceRimBandColor").c_str(),
@@ -911,27 +1026,66 @@ namespace SettingsMenu {
                                    settings->navGlanceRimBandB, settings->navGlanceRimBandA);
             ImGui::EndDisabled();
             ImGui::SliderInt(LocalizationManager::Get("Settings.GlanceRimIconOffset").c_str(), &settings->navGlanceRimIconOffset, -40, 40);
-            ImGui::BeginDisabled(!settings->navActorShowHostile || !settings->navActorHostilesOnRim);
-            ImGui::SliderInt(LocalizationManager::Get("Settings.EnemyTrackOffset").c_str(), &settings->navGlanceHostileTrackOffset, -40, 40);
-            ImGui::EndDisabled();
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceShowCardinals").c_str(), &settings->navGlanceShowCardinals);
             ImGui::BeginDisabled(!settings->navGlanceShowCardinals);
             ImGui::SliderInt(LocalizationManager::Get("Settings.GlanceCardinalOffset").c_str(), &settings->navGlanceCardinalOffset, -40, 40);
             ImGui::EndDisabled();
 
+            SectionLabel(LocalizationManager::Get("Settings.SectionEnemies").c_str());
+            ImGui::BeginDisabled(!settings->navActorShowHostile);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowEnemiesOnRim").c_str(), &settings->navActorHostilesOnRim);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(!settings->navActorShowHostile || !settings->navActorHostilesOnRim);
+            ImGui::SliderFloat(LocalizationManager::Get("Settings.EnemyRange").c_str(), &settings->navActorHostileRangeUnits, 200.0f, 8000.0f, "%.0f");
+            ImGui::SliderInt(LocalizationManager::Get("Settings.EnemyTrackOffset").c_str(), &settings->navGlanceHostileTrackOffset, -40, 40);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.EnemyThreatArcs").c_str(), &settings->navActorHostileArcs);
+            ImGui::EndDisabled();
+
+            SectionLabel(LocalizationManager::Get("Settings.SectionRimMarkers").c_str());
+            ImGui::Checkbox(LocalizationManager::Get("Settings.ShowRimMarkers").c_str(), &settings->navRimMarkersEnabled);
+            ImGui::BeginDisabled(!settings->navRimMarkersEnabled);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.HideMapMarkersInCombat").c_str(), &settings->navRimMarkersHideInCombat);
+            ImGui::Checkbox(LocalizationManager::Get("Settings.RimShowUndiscovered").c_str(), &settings->navRimShowUndiscovered);
+            {
+                float rangeMeters = settings->navRimMarkerRange / Settings::kUnitsPerMeter;
+                if (ImGui::SliderFloat((LocalizationManager::Get("Settings.ShowMarkersWithin") + "##rim").c_str(), &rangeMeters, 50.0f, 2000.0f, "%.0f m")) {
+                    settings->navRimMarkerRange = rangeMeters * Settings::kUnitsPerMeter;
+                }
+            }
+            ImGui::SliderInt(LocalizationManager::Get("Settings.MaxRimMarkers").c_str(), &settings->navMaxRimMarkers, 1, 30);
+            ImGui::TextUnformatted(LocalizationManager::Get("Settings.RimCategories").c_str());
+            {
+                std::vector<FlowItem> items;
+                items.reserve(std::size(settings->navRimMode));
+                for (std::size_t i = 0; i < std::size(settings->navRimMode); ++i) {
+                    const auto* name = MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
+                    items.push_back({ LocalizationManager::Get(std::string("FilterMode.") + name) + "##Rim" + name,
+                                      &settings->navRimMode[i] });
+                }
+                CheckboxFlow(items.data(), static_cast<int>(items.size()));
+            }
+            ImGui::EndDisabled();
+
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionIcons").c_str());
-            ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##glance").c_str(), &settings->navGlancePinSize, 6, 24);
+            const bool pinSizeChanged = ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##glance").c_str(), &settings->navGlancePinSize, 6, 24);
             ImGui::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##glance").c_str(), &settings->navGlanceActorDotSize, 2, 16);
+            if (pinSizeChanged && radarLayout >= 0) settings->ApplyGlanceLayout(radarLayout);
             ImGui::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##glance").c_str(), &settings->navGlanceEntityIconSize, 12, 48);
             ImGui::BeginDisabled(!settings->navDoorDestinationIcons);
             ImGui::SliderInt((LocalizationManager::Get("Settings.DoorIconSize") + "##glance").c_str(), &settings->navGlanceDoorIconSize, 6, 48);
             ImGui::EndDisabled();
+            {
+                const std::string unlimitedLabel = LocalizationManager::Get("Settings.Unlimited");
+                ImGui::SliderInt(LocalizationManager::Get("Settings.MaxCustomMarkers").c_str(), &settings->navMaxCustomMarkers, 0, 30,
+                                 settings->navMaxCustomMarkers == 0 ? unlimitedLabel.c_str() : "%d");
+            }
 
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionLabel").c_str());
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceShowLabel").c_str(), &settings->navGlanceShowLabel);
             // The label gates on GlanceShowLabel in MinimapRenderer, so these follow it.
             ImGui::BeginDisabled(!settings->navGlanceShowLabel);
             ImGui::SliderFloat(LocalizationManager::Get("Settings.GlanceLabelScale").c_str(), &settings->navGlanceLabelScale, 0.5f, 3.0f, "%.2f");
+            ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceLabelGilded").c_str(), &settings->navGlanceLabelGilded);
             MapDraw::ColorEdit3Hex(LocalizationManager::Get("Settings.GlanceLabelColor").c_str(), settings->navGlanceLabelColorR,
                                    settings->navGlanceLabelColorG, settings->navGlanceLabelColorB);
             ImGui::Checkbox(LocalizationManager::Get("Settings.GlanceLabelShowDistance").c_str(), &settings->navGlanceLabelShowDistance);
@@ -943,152 +1097,58 @@ namespace SettingsMenu {
                 const std::string unitMetric   = LocalizationManager::Get("Settings.DistanceUnitsMetric");
                 const std::string unitImperial = LocalizationManager::Get("Settings.DistanceUnitsImperial");
                 const char* labelUnits[] = { unitMetric.c_str(), unitImperial.c_str() };
-                ImGui::Combo((LocalizationManager::Get("Settings.DistanceUnits") + "##glancelabel").c_str(),
+                SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.DistanceUnits") + "##glancelabel").c_str(),
                              &settings->navGlanceLabelDistanceUnits, labelUnits, IM_ARRAYSIZE(labelUnits));
             }
             ImGui::EndDisabled();
-            ImGui::Spacing();
-
-            if (ImGui::TreeNode((LocalizationManager::Get("Settings.EntitiesTree") + "##glance").c_str())) {
-                SectionLabel(LocalizationManager::Get("Settings.Containers").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Chests") + "##glance",      &settings->navGlanceEntContChest },
-                        { LocalizationManager::Get("Settings.Barrels") + "##glance",     &settings->navGlanceEntContBarrel },
-                        { LocalizationManager::Get("Settings.Sacks") + "##glance",       &settings->navGlanceEntContSack },
-                        { LocalizationManager::Get("Settings.Urns") + "##glance",        &settings->navGlanceEntContUrn },
-                        { LocalizationManager::Get("Settings.Coffins") + "##glance",     &settings->navGlanceEntContCoffin },
-                        { LocalizationManager::Get("Settings.Strongboxes") + "##glance", &settings->navGlanceEntContStrongbox },
-                        { LocalizationManager::Get("Settings.OtherContainers") + "##glance", &settings->navGlanceEntContOther },
-                    };
-                    CheckboxFlow(items, 7);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.LooseLoot").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Weapons") + "##glance",   &settings->navGlanceEntLootWeapon },
-                        { LocalizationManager::Get("Settings.Ammo") + "##glance",      &settings->navGlanceEntLootAmmo },
-                        { LocalizationManager::Get("Settings.Armor") + "##glance",     &settings->navGlanceEntLootArmor },
-                        { LocalizationManager::Get("Settings.Gold") + "##glance",      &settings->navGlanceEntLootGold },
-                        { LocalizationManager::Get("Settings.Keys") + "##glance",      &settings->navGlanceEntLootKey },
-                        { LocalizationManager::Get("Settings.Potions") + "##glance",   &settings->navGlanceEntLootPotion },
-                        { LocalizationManager::Get("Settings.Food") + "##glance",      &settings->navGlanceEntLootFood },
-                        { LocalizationManager::Get("Settings.Drinks") + "##glance",    &settings->navGlanceEntLootDrink },
-                        { LocalizationManager::Get("Settings.Books") + "##glance",     &settings->navGlanceEntLootBook },
-                        { LocalizationManager::Get("Settings.SoulGems") + "##glance",  &settings->navGlanceEntLootSoulGem },
-                        { LocalizationManager::Get("Settings.Scrolls") + "##glance",   &settings->navGlanceEntLootScroll },
-                        { LocalizationManager::Get("Settings.OreVeins") + "##glance",  &settings->navGlanceEntOreVein },
-                    };
-                    CheckboxFlow(items, 12);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Corpses").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Humanoids") + "##glance", &settings->navGlanceEntCorpseHumanoid },
-                        { LocalizationManager::Get("Settings.Creatures") + "##glance", &settings->navGlanceEntCorpseCreature },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Doors").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.LoadDoors") + "##glance",    &settings->navGlanceEntDoorLoad },
-                        { LocalizationManager::Get("Settings.RegularDoors") + "##glance", &settings->navGlanceEntDoorRegular },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Ingredients").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.LooseIngredients") + "##glance", &settings->navGlanceEntIngrLoose },
-                        { LocalizationManager::Get("Settings.Plants") + "##glance",            &settings->navGlanceEntIngrPlant },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                ImGui::TreePop();
-            }
             ImGui::Unindent();
         }
 
         if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.InspectModeHeader").c_str())) {
             ImGui::Indent();
+            {
+                const FlowItem items[] = {
+                    { LocalizationManager::Get("Settings.ShowIndoors") + "##inspect",  &settings->navInspectInteriorVisible },
+                    { LocalizationManager::Get("Settings.ShowOutdoors") + "##inspect", &settings->navInspectExteriorVisible },
+                    { LocalizationManager::Get("Settings.ShowTrail") + "##inspect",    &settings->navInspectShowTrail, !settings->enablePathTracking },
+                    { LocalizationManager::Get("Settings.ShowRoute") + "##inspect",    &settings->navRouteShowInspect, !settings->navRouteEnabled },
+                };
+                CheckboxFlow(items, 4);
+            }
+
+            SectionLabel(LocalizationManager::Get("Settings.GlanceSectionDisplay").c_str());
             ImGui::SliderInt((LocalizationManager::Get("Settings.SizePercent") + "##inspect").c_str(), &settings->navInspectSizePct, 50, 100);
+            ImGui::Checkbox((LocalizationManager::Get("Settings.GildedFrame") + "##inspect").c_str(), &settings->navInspectGilded);
             ImGui::SliderFloat((LocalizationManager::Get("Settings.InspectOpacity") + "##inspect").c_str(), &settings->navInspectOpacity, 0.2f, 1.0f, "%.2f");
+            {
+                const std::string fixedNorth = LocalizationManager::Get("Settings.GlanceFixedNorth");
+                const std::string followCamera = LocalizationManager::Get("Settings.GlanceFollowCamera");
+                const char* orientations[] = { fixedNorth.c_str(), followCamera.c_str() };
+                SettingsWidgets::SegmentedPicker((LocalizationManager::Get("Settings.GlanceOrientation") + "##inspect").c_str(),
+                             &settings->navInspectOrientation, orientations, IM_ARRAYSIZE(orientations));
+            }
+            ImGui::SliderFloat((LocalizationManager::Get("Settings.ZoomMapRadarMode") + "##inspect").c_str(), &settings->navInspectRadarRangeUnits, 1000.0f, 8000.0f, "%.0f");
+
+            SectionLabel(LocalizationManager::Get("Settings.GlanceSectionIcons").c_str());
             ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##inspect").c_str(), &settings->navInspectPinSize, 12, 48);
             ImGui::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##inspect").c_str(), &settings->navInspectActorDotSize, 3, 24);
             ImGui::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##inspect").c_str(), &settings->navInspectEntityIconSize, 10, 80);
             ImGui::BeginDisabled(!settings->navDoorDestinationIcons);
             ImGui::SliderInt((LocalizationManager::Get("Settings.DoorIconSize") + "##inspect").c_str(), &settings->navInspectDoorIconSize, 12, 80);
             ImGui::EndDisabled();
-            // Radar-mode frustum width, world units. Only affects Inspect's
-            // player-centred Radar framing, not the full-cell Cell mode.
-            ImGui::SliderFloat((LocalizationManager::Get("Settings.ZoomMapRadarMode") + "##inspect").c_str(), &settings->navInspectRadarRangeUnits, 1000.0f, 8000.0f, "%.0f");
-            ImGui::Spacing();
-
-            if (ImGui::TreeNode((LocalizationManager::Get("Settings.EntitiesTree") + "##inspect").c_str())) {
-                SectionLabel(LocalizationManager::Get("Settings.Containers").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Chests") + "##inspect",      &settings->navInspectEntContChest },
-                        { LocalizationManager::Get("Settings.Barrels") + "##inspect",     &settings->navInspectEntContBarrel },
-                        { LocalizationManager::Get("Settings.Sacks") + "##inspect",       &settings->navInspectEntContSack },
-                        { LocalizationManager::Get("Settings.Urns") + "##inspect",        &settings->navInspectEntContUrn },
-                        { LocalizationManager::Get("Settings.Coffins") + "##inspect",     &settings->navInspectEntContCoffin },
-                        { LocalizationManager::Get("Settings.Strongboxes") + "##inspect", &settings->navInspectEntContStrongbox },
-                        { LocalizationManager::Get("Settings.OtherContainers") + "##inspect", &settings->navInspectEntContOther },
-                    };
-                    CheckboxFlow(items, 7);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.LooseLoot").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Weapons") + "##inspect",   &settings->navInspectEntLootWeapon },
-                        { LocalizationManager::Get("Settings.Ammo") + "##inspect",      &settings->navInspectEntLootAmmo },
-                        { LocalizationManager::Get("Settings.Armor") + "##inspect",     &settings->navInspectEntLootArmor },
-                        { LocalizationManager::Get("Settings.Gold") + "##inspect",      &settings->navInspectEntLootGold },
-                        { LocalizationManager::Get("Settings.Keys") + "##inspect",      &settings->navInspectEntLootKey },
-                        { LocalizationManager::Get("Settings.Potions") + "##inspect",   &settings->navInspectEntLootPotion },
-                        { LocalizationManager::Get("Settings.Food") + "##inspect",      &settings->navInspectEntLootFood },
-                        { LocalizationManager::Get("Settings.Drinks") + "##inspect",    &settings->navInspectEntLootDrink },
-                        { LocalizationManager::Get("Settings.Books") + "##inspect",     &settings->navInspectEntLootBook },
-                        { LocalizationManager::Get("Settings.SoulGems") + "##inspect",  &settings->navInspectEntLootSoulGem },
-                        { LocalizationManager::Get("Settings.Scrolls") + "##inspect",   &settings->navInspectEntLootScroll },
-                        { LocalizationManager::Get("Settings.OreVeins") + "##inspect",  &settings->navInspectEntOreVein },
-                    };
-                    CheckboxFlow(items, 12);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Corpses").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.Humanoids") + "##inspect", &settings->navInspectEntCorpseHumanoid },
-                        { LocalizationManager::Get("Settings.Creatures") + "##inspect", &settings->navInspectEntCorpseCreature },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Doors").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.LoadDoors") + "##inspect",    &settings->navInspectEntDoorLoad },
-                        { LocalizationManager::Get("Settings.RegularDoors") + "##inspect", &settings->navInspectEntDoorRegular },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                SectionLabel(LocalizationManager::Get("Settings.Ingredients").c_str());
-                {
-                    const FlowItem items[] = {
-                        { LocalizationManager::Get("Settings.LooseIngredients") + "##inspect", &settings->navInspectEntIngrLoose },
-                        { LocalizationManager::Get("Settings.Plants") + "##inspect",            &settings->navInspectEntIngrPlant },
-                    };
-                    CheckboxFlow(items, 2);
-                }
-                ImGui::TreePop();
-            }
             ImGui::Unindent();
         }
+
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.WhatToShowHeader").c_str())) {
+            ImGui::Indent();
+            EntityColumns(settings);
+            ImGui::Unindent();
+        }
+        ImGui::PopItemWidth();
     }
 
     static void PanelBeacons(Settings* settings) {
-        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.WorldBeaconsHeader").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader(LocalizationManager::Get("Settings.WorldBeaconsHeader").c_str())) {
             ImGui::Indent();
             ImGui::TextUnformatted(LocalizationManager::Get("Settings.BeaconStyle").c_str());
             ImGui::SameLine();
@@ -1135,7 +1195,7 @@ namespace SettingsMenu {
                 const std::string modern = LocalizationManager::Get("Settings.LootBeamModern");
                 const std::string wisp = LocalizationManager::Get("Settings.LootBeamWisp");
                 const char* designs[] = { modern.c_str(), wisp.c_str() };
-                ImGui::Combo(LocalizationManager::Get("Settings.LootBeamDesign").c_str(),
+                SettingsWidgets::SegmentedPicker(LocalizationManager::Get("Settings.LootBeamDesign").c_str(),
                              &settings->lootBeamDesign, designs, IM_ARRAYSIZE(designs));
             }
             {
@@ -1250,16 +1310,10 @@ namespace SettingsMenu {
         ImGui::SliderFloat((LocalizationManager::Get("Settings.Size") + "##fav").c_str(), &settings->favBadgeSize, 1.0f, 12.0f, "%.1f");
         MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Color") + "##fav").c_str(), settings->favBadgeColorR, settings->favBadgeColorG,
                                settings->favBadgeColorB, settings->favBadgeColorA);
-        ImGui::Spacing();
-
-        ImGui::Separator();
         SectionLabel(LocalizationManager::Get("Settings.SectionNoteBadge").c_str());
         ImGui::SliderFloat((LocalizationManager::Get("Settings.Size") + "##note").c_str(), &settings->noteBadgeSize, 1.0f, 12.0f, "%.1f");
         MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Color") + "##note").c_str(), settings->noteBadgeColorR, settings->noteBadgeColorG,
                                settings->noteBadgeColorB, settings->noteBadgeColorA);
-        ImGui::Spacing();
-
-        ImGui::Separator();
         SectionLabel(LocalizationManager::Get("Settings.SectionClearedBadge").c_str());
         ImGui::SliderFloat((LocalizationManager::Get("Settings.Size") + "##cleared").c_str(), &settings->clearedBadgeSize, 1.0f, 12.0f, "%.1f");
         MapDraw::ColorEdit4Hex((LocalizationManager::Get("Settings.Color") + "##cleared").c_str(), settings->clearedBadgeColorR, settings->clearedBadgeColorG,
@@ -1267,8 +1321,13 @@ namespace SettingsMenu {
     }
 
     static void PanelMarkerImages(Settings* settings) {
+        ImGui::Checkbox(LocalizationManager::Get("Settings.AutoPictures").c_str(), &settings->autoPictures);
         ImGui::SliderInt((LocalizationManager::Get("Settings.ImageMinWidth") + "##markerimg").c_str(), &settings->markerImageMinWidth, 0, 800, "%d px");
         ImGui::SliderFloat((LocalizationManager::Get("Settings.Opacity") + "##markerimg").c_str(), &settings->markerImageAlpha,
+                           0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat((LocalizationManager::Get("Settings.ImageFadeHeight") + "##markerimg").c_str(), &settings->markerImageFadeHeight,
+                           0.1f, 1.0f, "%.2f");
+        ImGui::SliderFloat((LocalizationManager::Get("Settings.ImageFadeStrength") + "##markerimg").c_str(), &settings->markerImageFadeStrength,
                            0.0f, 1.0f, "%.2f");
     }
 
@@ -1366,12 +1425,12 @@ namespace SettingsMenu {
         if (ImGui::Begin(LocalizationManager::Get("Settings.WindowTitle").c_str(), &keepOpen,
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
                          ImGuiWindowFlags_NoScrollWithMouse)) {
-            DrawTabGrid(settings);
+            DrawTabs(settings);
             ImGui::Separator();
 
-            // Scrollable Content Area
-            // Leave space at the bottom for the fixed footer (approx 60px)
-            if (ImGui::BeginChild("SettingsContent", ImVec2(0, -60), false)) {
+            const float footerH = ImGui::GetFrameHeight() + ImGui::GetTextLineHeight() +
+                                  ImGui::GetStyle().ItemSpacing.y * 3.0f + 2.0f;
+            if (ImGui::BeginChild("SettingsContent", ImVec2(0, -footerH), false)) {
 
                 // Borderless frames inside the scroll region only; the footer
                 // Save button sits after EndChild, so it keeps its border.

@@ -19,6 +19,7 @@
 #include <chrono>
 #include <Windows.h>
 #include "HoverImageRenderer.h"
+#include "MarkerSnapshots.h"
 #include "SettingsMenu.h"
 
 namespace {
@@ -67,6 +68,9 @@ namespace {
         RE::INPUT_DEVICE device{};
         std::uint32_t idCode{ 0 };
     };
+    static VisibilityToggleLatch s_inspectRouteLatch{};
+    static VisibilityToggleLatch s_inspectNextCategoryLatch{};
+    static VisibilityToggleLatch s_inspectPreviousCategoryLatch{};
     static VisibilityToggleLatch s_glanceToggleLatch{};
     static VisibilityToggleLatch s_lootBeamToggleLatch{};
     static VisibilityToggleLatch s_toggleHUDLatch{};
@@ -81,19 +85,56 @@ namespace {
         bool closeLatch{ false };
         bool modeLatch{ false };
         bool pathLatch{ false };
+        bool routeLatch{ false };
+        bool nextCategoryLatch{ false };
+        bool previousCategoryLatch{ false };
+        bool zoomInLatch{ false };
+        bool zoomOutLatch{ false };
+        float nextZoomSeconds{ 0.0f };
     };
 
     static ControllerInspectInputState s_controllerInspect{};
+    struct ControllerPictureState {
+        bool latch{ false };
+        bool tapPending{ false };
+        std::chrono::steady_clock::time_point tappedAt{};
+    };
+    static ControllerPictureState s_controllerPicture{};
     static bool s_controllerMapActivateLatch = false;
     static bool s_controllerContextOpenLatch = false;
     static bool s_controllerContextActivateLatch = false;
     static bool s_controllerContextCloseLatch = false;
     static bool s_controllerNoteActivateLatch = false;
     static bool s_controllerSettingsCloseLatch = false;
+    static bool s_controllerSettingsClickLatch = false;
     constexpr std::uint32_t kControllerRB = 275;
     constexpr std::uint32_t kControllerB = 277;
     constexpr auto kControllerInspectDoubleTap = std::chrono::milliseconds(300);
     constexpr float kControllerInspectLongPressSeconds = 0.5f;
+    constexpr float kZoomRepeatDelaySeconds = 0.35f;
+    constexpr float kZoomRepeatSeconds = 0.12f;
+
+    bool CompletesPictureGesture(const RE::ButtonEvent& a_button, std::int32_t a_gesture) {
+        constexpr std::int32_t kSinglePress = 0, kDoublePress = 1;
+        if (a_gesture == kSinglePress) return a_button.IsDown();
+        if (a_gesture != kDoublePress) return a_button.HeldDuration() >= kControllerInspectLongPressSeconds;
+        if (!a_button.IsDown()) return false;
+        const auto now    = std::chrono::steady_clock::now();
+        const bool second = s_controllerPicture.tapPending && now - s_controllerPicture.tappedAt <= kControllerInspectDoubleTap;
+        s_controllerPicture.tapPending = !second;
+        s_controllerPicture.tappedAt   = now;
+        return second;
+    }
+
+    void ScrollSettingsWithStick(float a_stickY) {
+        constexpr float kDeadZone    = 0.2f;
+        constexpr float kWheelPerSec = 6.0f;
+        static auto s_lastTime = std::chrono::steady_clock::now();
+        const auto  now  = std::chrono::steady_clock::now();
+        const float secs = (std::min)(std::chrono::duration<float>(now - s_lastTime).count(), 0.05f);
+        s_lastTime = now;
+        if (std::abs(a_stickY) > kDeadZone) ImGui::GetIO().AddMouseWheelEvent(0.0f, a_stickY * kWheelPerSec * secs);
+    }
     static std::atomic<std::uint64_t> s_inputVerboseSequence{ 0 };
     static std::atomic<std::uint64_t> s_inputVerboseBatch{ 0 };
 
@@ -440,6 +481,102 @@ namespace {
                                     }
                                 }
                             }
+                        } else if (!controllerInspectHandled && settings->controllerInspectRouteButton >= 266 &&
+                                   code == static_cast<std::uint32_t>(settings->controllerInspectRouteButton)) {
+                            if (s_controllerInspect.routeLatch) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsUp()) s_controllerInspect.routeLatch = false;
+                            } else if (inspectVisible) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsDown()) {
+                                    MinimapRenderer::RequestInspectRoute();
+                                    s_controllerInspect.routeLatch = true;
+                                    if (verbose) {
+                                        logger::info("[ControllerInspect] action=route queued=true button={}",
+                                                     settings->controllerInspectRouteButton);
+                                    }
+                                }
+                            }
+                        } else if (!controllerInspectHandled && settings->controllerInspectNextCategoryButton >= 266 &&
+                                   code == static_cast<std::uint32_t>(settings->controllerInspectNextCategoryButton)) {
+                            if (s_controllerInspect.nextCategoryLatch) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsUp()) s_controllerInspect.nextCategoryLatch = false;
+                            } else if (inspectVisible) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsDown()) {
+                                    MinimapRenderer::RequestInspectCategory(1);
+                                    s_controllerInspect.nextCategoryLatch = true;
+                                    if (verbose) {
+                                        logger::info("[ControllerInspect] action=next_category queued=true button={}",
+                                                     settings->controllerInspectNextCategoryButton);
+                                    }
+                                }
+                            }
+                        } else if (!controllerInspectHandled && settings->controllerInspectPreviousCategoryButton >= 266 &&
+                                   code == static_cast<std::uint32_t>(settings->controllerInspectPreviousCategoryButton)) {
+                            if (s_controllerInspect.previousCategoryLatch) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsUp()) s_controllerInspect.previousCategoryLatch = false;
+                            } else if (inspectVisible) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                if (btn->IsDown()) {
+                                    MinimapRenderer::RequestInspectCategory(-1);
+                                    s_controllerInspect.previousCategoryLatch = true;
+                                    if (verbose) {
+                                        logger::info("[ControllerInspect] action=previous_category queued=true button={}",
+                                                     settings->controllerInspectPreviousCategoryButton);
+                                    }
+                                }
+                            }
+                        } else if (!controllerInspectHandled &&
+                                   ((settings->controllerInspectZoomInButton >= 266 &&
+                                     code == static_cast<std::uint32_t>(settings->controllerInspectZoomInButton)) ||
+                                    (settings->controllerInspectZoomOutButton >= 266 &&
+                                     code == static_cast<std::uint32_t>(settings->controllerInspectZoomOutButton)))) {
+                            const bool zoomIn = code == static_cast<std::uint32_t>(settings->controllerInspectZoomInButton);
+                            bool& zoomLatch = zoomIn ? s_controllerInspect.zoomInLatch : s_controllerInspect.zoomOutLatch;
+                            if (zoomLatch || inspectVisible) {
+                                controllerInspectHandled = true;
+                                consume = true;
+                                const bool repeat = zoomLatch && btn->IsPressed() &&
+                                                    btn->HeldDuration() >= s_controllerInspect.nextZoomSeconds;
+                                if (btn->IsUp()) {
+                                    zoomLatch = false;
+                                } else if (inspectVisible && (btn->IsDown() || repeat)) {
+                                    MinimapRenderer::RequestInspectZoom(zoomIn ? -1 : 1);
+                                    s_controllerInspect.nextZoomSeconds = btn->IsDown()
+                                        ? kZoomRepeatDelaySeconds : btn->HeldDuration() + kZoomRepeatSeconds;
+                                    zoomLatch = true;
+                                    if (verbose) {
+                                        logger::info("[ControllerInspect] action=zoom_{} repeat={} button={}",
+                                                     zoomIn ? "in" : "out", repeat, code);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (device == RE::INPUT_DEVICE::kGamepad && settings->controllerTakePictureButton >= 266 &&
+                        code == static_cast<std::uint32_t>(settings->controllerTakePictureButton)) {
+                        const bool gameplay = !isMapOpen && !blockKeys && !hudKeysBlocked && !MinimapRenderer::IsInspectShown() &&
+                                              !MinimapRenderer::IsControllerInspectActive();
+                        if (s_controllerPicture.latch) {
+                            consume = true;
+                            if (btn->IsUp()) s_controllerPicture.latch = false;
+                        } else if (consume || !gameplay) {
+                            s_controllerPicture.tapPending = false;
+                        } else if (CompletesPictureGesture(*btn, settings->controllerTakePictureGesture)) {
+                            MarkerSnapshots::RequestPicture();
+                            s_controllerPicture.latch = !btn->IsUp();
+                            consume = true;
+                            if (verbose) logger::info("[ControllerPicture] button={} gesture={}", code, settings->controllerTakePictureGesture);
                         }
                     }
 
@@ -455,6 +592,21 @@ namespace {
                                    MapMarkerRenderer::GetSingleton()->TryHandleControllerMapActivation()) {
                             s_controllerMapActivateLatch = true;
                             consume = true;
+                        }
+                    }
+
+                    if (device == RE::INPUT_DEVICE::kGamepad && code == 276 && !consume) {
+                        if (btn->IsDown()) {
+                            s_controllerSettingsClickLatch = settingsOpen && isMapOpen && !isGameplayHosted &&
+                                                             !mapOverlayBlocked && !dialogOpen;
+                            ImGuiRenderer::SetControllerClick(s_controllerSettingsClickLatch);
+                            consume = s_controllerSettingsClickLatch;
+                        } else if (s_controllerSettingsClickLatch) {
+                            consume = true;
+                            if (btn->IsUp()) {
+                                s_controllerSettingsClickLatch = false;
+                                ImGuiRenderer::SetControllerClick(false);
+                            }
                         }
                     }
 
@@ -504,6 +656,43 @@ namespace {
                         s_inspectToggleLatch.idCode = idCode;
                         consume = true;
                     }
+
+                    if (s_inspectRouteLatch.active &&
+                        s_inspectRouteLatch.device == device &&
+                        s_inspectRouteLatch.idCode == idCode) {
+                        consume = true;
+                        if (btn->IsUp()) {
+                            s_inspectRouteLatch.active = false;
+                        }
+                    } else if (!controllerInspectHandled && !s_inspectRouteLatch.active && btn->IsDown() && !hudKeysBlocked &&
+                               MinimapRenderer::IsInspectShown() &&
+                               HotkeyMatches(code, settings->navInspectRouteKey,
+                                             settings->navInspectRouteModifier)) {
+                        MinimapRenderer::RequestInspectRoute();
+                        s_inspectRouteLatch.active = true;
+                        s_inspectRouteLatch.device = device;
+                        s_inspectRouteLatch.idCode = idCode;
+                        consume = true;
+                    }
+
+                    const auto stepCategory = [&](VisibilityToggleLatch& a_latch, int a_key, int a_modifier, int a_step) {
+                        if (a_latch.active && a_latch.device == device && a_latch.idCode == idCode) {
+                            consume = true;
+                            if (btn->IsUp()) a_latch.active = false;
+                        } else if (!controllerInspectHandled && !consume && !a_latch.active && btn->IsDown() &&
+                                   !hudKeysBlocked && MinimapRenderer::IsInspectShown() &&
+                                   HotkeyMatches(code, a_key, a_modifier)) {
+                            MinimapRenderer::RequestInspectCategory(a_step);
+                            a_latch.active = true;
+                            a_latch.device = device;
+                            a_latch.idCode = idCode;
+                            consume = true;
+                        }
+                    };
+                    stepCategory(s_inspectNextCategoryLatch, settings->navInspectNextCategoryKey,
+                                 settings->navInspectNextCategoryModifier, 1);
+                    stepCategory(s_inspectPreviousCategoryLatch, settings->navInspectPreviousCategoryKey,
+                                 settings->navInspectPreviousCategoryModifier, -1);
 
                     if (s_glanceToggleLatch.active &&
                         s_glanceToggleLatch.device == device &&
@@ -693,6 +882,16 @@ namespace {
 
                         // Look & Pin toggle (default Ctrl+N)
                         {
+                            static bool swallowPicture = false;
+                            const std::int32_t pictureKey = settings->takePictureKey;
+                            if (pictureKey >= 1 && idCode == static_cast<std::uint32_t>(pictureKey)) {
+                                if (btn->IsDown() && ModifierMatches(settings->takePictureModifier)) swallowPicture = true;
+                                if (swallowPicture) consume = true;
+                                if (btn->IsUp()) swallowPicture = false;
+                            }
+                        }
+
+                        {
                             static bool swallowLookPin = false;
                             const std::int32_t pinKey = settings->lookPinKey;
                             const bool modHeld =
@@ -811,8 +1010,16 @@ namespace {
                     consume = true;
                 }
             } else if (curr->eventType == RE::INPUT_EVENT_TYPE::kThumbstick) {
+                const auto* stick = static_cast<RE::ThumbstickEvent*>(curr);
                 if (isGameplayHosted) {
                     consume = true;
+                } else if (stick->GetIDCode() == RE::ThumbstickEvent::InputType::kRightThumbstick && isMapOpen &&
+                           settingsOpen && !mapOverlayBlocked && !dialogOpen) {
+                    ScrollSettingsWithStick(stick->yValue);
+                    consume = true;
+                } else if (stick->GetIDCode() == RE::ThumbstickEvent::InputType::kRightThumbstick && isMapOpen &&
+                           !mapOverlayBlocked && !dialogOpen && !settingsOpen) {
+                    consume = MapMarkerRenderer::GetSingleton()->QueueListStickScroll(stick->yValue);
                 }
             }
 

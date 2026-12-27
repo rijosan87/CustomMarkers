@@ -1,6 +1,7 @@
 // src/LocalMapRenderer.cpp
 #include "LocalMapRenderer.h"
 #include "MapDrawHelpers.h"
+#include "PinCard.h"
 #include "MarkerManager.h"
 #include "NavRoute.h"
 #include "CompassHook.h"
@@ -142,6 +143,11 @@ namespace {
         return Settings::GetSingleton()->LocalLegendShows(a_cat, a_sub);
     }
 
+    bool LocalLegendHiddenFilter(EntityMarkerSource::Category a_cat, EntityMarkerSource::SubCategory a_sub,
+                                 RE::TESObjectREFR&) {
+        return !Settings::GetSingleton()->LocalLegendShows(a_cat, a_sub);
+    }
+
     void ScanEntities() {
         g_scan = {};
         auto* player = RE::PlayerCharacter::GetSingleton();
@@ -150,19 +156,30 @@ namespace {
 
         const auto* s = Settings::GetSingleton();
         const auto playerPos = player->GetPosition();
+        std::vector<EntityMarkerSource::EntityMarker> hidden;
         if (cell->IsInteriorCell()) {
-            g_scan.entities = EntityMarkerSource::Collect(cell, playerPos, EntityMarkerSource::kEntityRevealRadius,
-                                                          s->navEntityRequireLOS, &LocalLegendFilter);
+            const auto collect = [&](EntityMarkerSource::FilterFn a_filter) {
+                return EntityMarkerSource::Collect(cell, playerPos, EntityMarkerSource::kEntityRevealRadius,
+                                                   s->navEntityRequireLOS, a_filter);
+            };
+            g_scan.entities = collect(&LocalLegendFilter);
+            hidden = collect(&LocalLegendHiddenFilter);
             g_scan.actors = ActorMarkerSource::Collect(cell, playerPos);
         } else {
-            g_scan.entities = EntityMarkerSource::Collect(player, kLocalMapExteriorWalkUnits, playerPos,
+            const auto collect = [&](EntityMarkerSource::FilterFn a_filter) {
+                return EntityMarkerSource::Collect(player, kLocalMapExteriorWalkUnits, playerPos,
                                                           EntityMarkerSource::kEntityRevealRadius,
-                                                          s->navEntityRequireLOS, &LocalLegendFilter);
+                                                   s->navEntityRequireLOS, a_filter);
+            };
+            g_scan.entities = collect(&LocalLegendFilter);
+            hidden = collect(&LocalLegendHiddenFilter);
             g_scan.actors = ActorMarkerSource::Collect(player, kLocalMapExteriorWalkUnits, playerPos);
         }
+        const std::size_t shownCount = g_scan.entities.size();
+        g_scan.entities.insert(g_scan.entities.end(), hidden.begin(), hidden.end());
         if (s->minimapSnapshotLog) {
-            logger::info("[LocalMapEntities] scan | entities={} actors={} interior={}",
-                         g_scan.entities.size(), g_scan.actors.size(), cell->IsInteriorCell());
+            logger::info("[LocalMapEntities] scan | entities={} hidden={} actors={} interior={}",
+                         shownCount, hidden.size(), g_scan.actors.size(), cell->IsInteriorCell());
         }
     }
 
@@ -393,8 +410,8 @@ namespace {
                                        : LocalMapLegend::RowForEntity(c.category, c.subCategory);
             const bool shown = c.isActor ? LocalMapLegend::IsRowShown(row)
                                          : Settings::GetSingleton()->LocalLegendShows(c.category, c.subCategory);
-            if (!shown) continue;
             if (row != LocalMapLegend::kNoRow) ++a_counts[static_cast<std::size_t>(row)];
+            if (!shown) continue;
 
             if (c.nx < 0.0f || c.nx > 1.0f || c.ny < 0.0f || c.ny > 1.0f) continue;
             const float menuX = a_vpL + c.nx * (a_vpR - a_vpL);
@@ -678,7 +695,7 @@ void LocalMapRenderer::Draw() {
     auto* scaleSet = Settings::GetSingleton();
     ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
     if (!titleFont) titleFont = ImGui::GetFont();
-    const float fontRatio      = titleFont->FontSize / ImGui::GetFontSize();
+    const float fontRatio      = titleFont->LegacySize / ImGui::GetFontSize();
     const float fontScale      = UIScale::Font();
     const float geometryScale  = UIScale::Master();
     const float titleBaseScale = std::clamp(scaleSet->titleScale, 0.5f, 3.0f) * fontRatio;
@@ -687,6 +704,7 @@ void LocalMapRenderer::Draw() {
 
     const float effectivePinScale = Settings::GetSingleton()->markerIconScale *
         (std::min)(UIScale::UserMaster(), 1.5f) * UIScale::PresentationCompensation();
+    const std::string pinSubtitle = PinCard::PinSubtitle();
     const Projected* active = nullptr;
     if (!MapMarkerRenderer::GetSingleton()->IsNoteDialogOpen() &&
         !MapMarkerRenderer::GetSingleton()->IsCustomMenuActive()) {
@@ -694,9 +712,7 @@ void LocalMapRenderer::Draw() {
             for (const auto& v : visible) {
                 if (v.isExitDoorBeacon || v.isRingOnly) continue;
                 if (v.id != _activeMarkerId) continue;
-                // Info-only panel (no action rows), so the keep-rect is sized
-                // from the header alone.
-                auto pl   = MapDraw::ComputeInfoPanel(v.px, v.py, v.note.c_str(), dispSize, titleScale, bodyScale,
+                auto pl   = MapDraw::ComputeInfoPanel(v.px, v.py, v.note.c_str(), pinSubtitle, titleFont, dispSize, titleScale, bodyScale,
                                                       static_cast<float>(scaleSet->markerHoverOffsetX),
                                                       static_cast<float>(scaleSet->markerHoverOffsetY),
                                                       geometryScale, titleBaseScale);
@@ -835,7 +851,7 @@ void LocalMapRenderer::Draw() {
             // Label sits opposite the pointing direction so it stays in view.
             const std::string exitStr = LocalizationManager::Get("Navigation.Exit");
             ImFont* exitFont = ImGui::GetFont();
-            const float exitFS = exitFont->FontSize * fontScale;
+            const float exitFS = exitFont->LegacySize * fontScale;
             const ImVec2 ts = exitFont->CalcTextSizeA(exitFS, FLT_MAX, 0.0f, exitStr.c_str());
             const float labelOffset = UIScale::Px(14.0f);
             const float labelPad    = UIScale::Px(2.0f);
@@ -851,25 +867,12 @@ void LocalMapRenderer::Draw() {
     perfLaps.Mark("pins");
 
     if (active) {
-        auto pl = MapDraw::ComputeInfoPanel(active->px, active->py, active->note.c_str(), dispSize, titleScale, bodyScale,
+        auto pl = MapDraw::ComputeInfoPanel(active->px, active->py, active->note.c_str(), pinSubtitle, titleFont, dispSize, titleScale, bodyScale,
                                             static_cast<float>(scaleSet->markerHoverOffsetX),
                                             static_cast<float>(scaleSet->markerHoverOffsetY),
                                             geometryScale, titleBaseScale);
 
-        // Bg from the global appearance setting, matching the world-map hover
-        // panel and the vanilla stat card (see MapMarkerRenderer).
-        MapDraw::DrawPanelCard(dl, pl.panel.mn, pl.panel.mx, scaleSet->BgCol(), scaleSet->BorderCol(), 1.0f, geometryScale);
-
-        // Header
-        const float fs = ImGui::GetFontSize();
-        MapDraw::DrawTextShadowed(dl, titleFont, fs * titleScale,
-                                  ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY),
-                                  scaleSet->TitleCol(), active->note.c_str(), nullptr,
-                                  pl.noteWrapW);
-        dl->AddText(ImGui::GetFont(), fs * bodyScale * 0.85f,
-                    ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY + pl.nameH + 2.0f * geometryScale),
-                    MapDraw::FadeAlpha(scaleSet->BodyCol(), MapDraw::kLabelAlpha),
-                    LocalizationManager::Get("Labels.CustomMarker").c_str());
+        PinCard::Draw(dl, pl, active->note, pinSubtitle, titleFont, titleScale, bodyScale, geometryScale);
     }
     _removeButtonTarget.store(0);
     _destButtonTarget.store(0);
@@ -883,32 +886,21 @@ void LocalMapRenderer::Draw() {
         std::string entityName = ResolveEntityName(hoveredEntity->formID);
         const bool named = !entityName.empty();
         if (!named) entityName = rowLabel;
+        const std::string entitySubtitle = named ? rowLabel : std::string{};
 
-        auto pl = MapDraw::ComputeInfoPanel(hoveredEntity->pos.x, hoveredEntity->pos.y, entityName.c_str(), dispSize,
+        auto pl = MapDraw::ComputeInfoPanel(hoveredEntity->pos.x, hoveredEntity->pos.y, entityName.c_str(), entitySubtitle, titleFont, dispSize,
                                             titleScale, bodyScale,
                                             static_cast<float>(scaleSet->markerHoverOffsetX),
                                             static_cast<float>(scaleSet->markerHoverOffsetY),
                                             geometryScale, titleBaseScale);
-        MapDraw::DrawPanelCard(dl, pl.panel.mn, pl.panel.mx, scaleSet->BgCol(), scaleSet->BorderCol(), 1.0f, geometryScale);
-
-        const float fs = ImGui::GetFontSize();
-        MapDraw::DrawTextShadowed(dl, titleFont, fs * titleScale,
-                                  ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY),
-                                  scaleSet->TitleCol(), entityName.c_str(), nullptr,
-                                  pl.noteWrapW);
-        if (named) {
-            dl->AddText(ImGui::GetFont(), fs * bodyScale * 0.85f,
-                        ImVec2(pl.panel.mn.x + pl.padX, pl.panel.mn.y + pl.padY + pl.nameH + 2.0f * geometryScale),
-                        MapDraw::FadeAlpha(scaleSet->BodyCol(), MapDraw::kLabelAlpha),
-                        rowLabel.c_str());
-        }
+        PinCard::Draw(dl, pl, entityName, entitySubtitle, titleFont, titleScale, bodyScale, geometryScale);
     }
 
     if (activeBeacon) {
         const char* beaconLabel = activeBeacon->note.c_str();
         const float pad         = 8.0f * geometryScale;
         ImFont* beaconFont      = ImGui::GetFont();
-        const float beaconFS    = beaconFont->FontSize * fontScale;
+        const float beaconFS    = beaconFont->LegacySize * fontScale;
         const ImVec2 noteSize   = beaconFont->CalcTextSizeA(beaconFS, FLT_MAX, 0.0f, beaconLabel);
         const float panelW      = noteSize.x + pad * 2.0f;
         const float panelH      = noteSize.y + pad * 2.0f;
@@ -924,7 +916,7 @@ void LocalMapRenderer::Draw() {
         const float r = MapTheme::kPanelRounding * geometryScale;
         const float borderW = MapTheme::kPanelBorderW * geometryScale;
         dl->AddRectFilled(mn, mx, MapTheme::kBeaconBg, r);
-        dl->AddRect(mn, mx, MapTheme::kBeaconBorder, r, 0, borderW);
+        dl->AddRect(mn, mx, MapTheme::kBeaconBorder, r, borderW);
         dl->AddText(beaconFont, beaconFS,
                     ImVec2(mn.x + pad, mn.y + pad),
                     MapTheme::kBeaconText, beaconLabel);

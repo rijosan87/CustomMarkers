@@ -230,6 +230,8 @@ namespace MenuUtils {
                ui->IsMenuOpen("QuestMenu") ||          // Quest journal overhaul custom menu
                ui->IsMenuOpen("CharacterSheet") ||      // CharacterSheet SE by Jpsteel
                ui->IsMenuOpen("AchievementMenu") ||     // Achievement Injector - full list overlay
+               ui->IsMenuOpen("MagelightFocus") ||
+               ui->IsMenuOpen("PrismaUI_FocusMenu") ||
                // Non-native ImGui frameworks (no IMenu registration)
                IsSKSEMenuFrameworkOpen() ||
                IsModexOpen();                           // Modex (DXGI Present hook, no IMenu)
@@ -266,6 +268,8 @@ namespace MenuUtils {
                ui->IsMenuOpen("QuestMenu") ||          // Quest journal overhaul custom menu
                ui->IsMenuOpen("CharacterSheet") ||      // CharacterSheet SE by Jpsteel
                ui->IsMenuOpen("AchievementMenu") ||     // Achievement Injector - full list overlay
+               ui->IsMenuOpen("MagelightFocus") ||
+               ui->IsMenuOpen("PrismaUI_FocusMenu") ||
                // Non-native ImGui frameworks (no IMenu registration)
                IsSKSEMenuFrameworkOpen() ||
                IsModexOpen();                           // Modex (DXGI Present hook, no IMenu)

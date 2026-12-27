@@ -18,6 +18,23 @@ namespace MapTheme {
     constexpr ImU32 kDiscRing        = IM_COL32(138, 117,  71, 255);
     constexpr ImU32 kPlateFill       = IM_COL32( 30,  25,  18, 245);
 
+    constexpr ImU32 kHoldOtherBorder = IM_COL32(230, 225, 205,  72);
+    constexpr float kHoldBorderLight = 0.55f;
+    constexpr ImU32 kHoldNameText    = IM_COL32(240, 228, 200, 205);
+    constexpr ImU32 kCrestFill       = IM_COL32( 43,  45,  46, 235);
+    constexpr ImU32 kCrestRim        = IM_COL32(169, 173, 176, 255);
+    constexpr ImU32 kCrestIcon       = IM_COL32(207, 210, 212, 255);
+
+    constexpr ImU32 kDangerWarn      = IM_COL32(242, 176,  76, 255);
+    constexpr ImU32 kDangerHigh      = IM_COL32(255, 125, 110, 255);
+
+    constexpr ImU32 kImperialTint    = IM_COL32(205,  70,  62, 255);
+    constexpr ImU32 kImperialLight   = IM_COL32(216,  90,  80, 255);
+    constexpr ImU32 kImperialDark    = IM_COL32( 90,  21,  24, 255);
+    constexpr ImU32 kStormcloakTint  = IM_COL32( 95, 150, 220, 255);
+    constexpr ImU32 kStormcloakLight = IM_COL32(143, 192, 245, 255);
+    constexpr ImU32 kStormcloakDark  = IM_COL32( 35,  69, 111, 255);
+
     // Note / body text
     constexpr ImU32 kBodyText        = IM_COL32(230, 220, 200, 255);  // warm off-white
     constexpr ImU32 kBodyTextHover   = IM_COL32(255, 245, 210, 255);

@@ -27,4 +27,7 @@ namespace TextureManager {
 
     struct Size { std::uint32_t width; std::uint32_t height; };
     Size GetTextureSize(ID3D11ShaderResourceView* srv);
+
+    struct ArtSize { float width; float height; };
+    ArtSize GetArtSize(ID3D11ShaderResourceView* srv);
 }

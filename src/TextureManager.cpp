@@ -34,6 +34,7 @@ namespace TextureManager {
     static ID3D11Device* g_Device = nullptr;
     static std::unordered_map<std::string, Entry> g_TextureCache;
     static std::unordered_map<ID3D11ShaderResourceView*, Size> g_SizeBySrv;
+    static std::unordered_map<ID3D11ShaderResourceView*, ArtSize> g_ArtBySrv;
     static std::unordered_map<ID3D11ShaderResourceView*, std::string> g_SvgSourceBySrv;
     // (base SRV, px) -> exact-size raster; nullptr = failed, use base.
     static std::map<std::pair<ID3D11ShaderResourceView*, int>, ID3D11ShaderResourceView*> g_ExactBySize;
@@ -87,7 +88,7 @@ namespace TextureManager {
     }
 
     static HRESULT RasterizeSVG(const std::string& bytes, SvgKind kind, DirectX::ScratchImage& out,
-                                    int iconPx = kSvgIconPx) {
+                                int iconPx = kSvgIconPx, ArtSize* a_art = nullptr) {
         const auto doc = lunasvg::Document::loadFromData(bytes.data(), bytes.size());
         if (!doc || doc->width() <= 0.0f || doc->height() <= 0.0f) return E_FAIL;
 
@@ -110,6 +111,7 @@ namespace TextureManager {
             scale = iconPx * kSvgIconFit / (std::max)(boxW, boxH);
             tx = (w - boxW * scale) / 2 - boxX * scale;
             ty = (h - boxH * scale) / 2 - boxY * scale;
+            if (a_art) *a_art = ArtSize{ boxW * scale / w, boxH * scale / h };
             logger::debug("TextureManager: SVG fit doc={:.1f}x{:.1f} art=({:.1f},{:.1f} {:.1f}x{:.1f}){}",
                 docW, docH, bb.x, bb.y, bb.w, bb.h, useArt ? "" : " empty, viewBox fallback");
         } else {
@@ -189,6 +191,7 @@ namespace TextureManager {
         g_ExactBySize.clear();
         g_SvgSourceBySrv.clear();
         g_SizeBySrv.clear();
+        g_ArtBySrv.clear();
         g_Device = nullptr;
         logger::info("TextureManager shutdown");
     }
@@ -248,10 +251,11 @@ namespace TextureManager {
 
         // The first existing candidate is final; a failed decode caches the miss.
         DirectX::ScratchImage image;
+        ArtSize art{ 1.0f, 1.0f };
         HRESULT hr = S_OK;
         if (isSvg) {
             const auto t0 = std::chrono::steady_clock::now();
-            hr = RasterizeSVG(fileBytes, svgKind, image);
+            hr = RasterizeSVG(fileBytes, svgKind, image, kSvgIconPx, &art);
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - t0).count();
             if (FAILED(hr)) {
@@ -347,6 +351,7 @@ namespace TextureManager {
         }
         g_TextureCache[path] = Entry{ srv, srcW, srcH };
         g_SizeBySrv[srv] = Size{ srcW, srcH };
+        g_ArtBySrv[srv] = art;
         if (isSvg && svgKind == SvgKind::kIcon) g_SvgSourceBySrv[srv] = std::move(fileBytes);
         return srv;
     }
@@ -421,6 +426,11 @@ namespace TextureManager {
         logger::info("TextureManager: preloaded {} pack map icons in {:.1f}ms", loaded,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
         return true;
+    }
+
+    ArtSize GetArtSize(ID3D11ShaderResourceView* srv) {
+        const auto it = g_ArtBySrv.find(srv);
+        return it != g_ArtBySrv.end() ? it->second : ArtSize{ 1.0f, 1.0f };
     }
 
     Size GetTextureSize(ID3D11ShaderResourceView* srv) {

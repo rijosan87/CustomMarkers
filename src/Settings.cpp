@@ -143,6 +143,40 @@ namespace {
     }
 }
 
+namespace {
+    struct GlanceLayoutValues {
+        bool ring;
+        int markerOffset;
+        int enemyOffset;
+        int letterOffset;
+    };
+
+    GlanceLayoutValues LayoutValues(int a_layout, int a_pinSize) {
+        const int halfPin = a_pinSize / 2;
+        switch (a_layout) {
+            case Settings::kLayoutRing: return { true, 9, 6, -35 };
+            default:                    return { false, -halfPin, 1 - halfPin, -24 };
+        }
+    }
+}
+
+void Settings::ApplyGlanceLayout(int a_layout) {
+    const auto values = LayoutValues(a_layout, navGlancePinSize);
+    navGlanceRimBand = values.ring;
+    navGlanceRimIconOffset = values.markerOffset;
+    navGlanceHostileTrackOffset = values.enemyOffset;
+    navGlanceCardinalOffset = values.letterOffset;
+}
+
+int Settings::MatchingGlanceLayout() const {
+    for (int i = 0; i < kLayoutCount; ++i) {
+        const auto values = LayoutValues(i, navGlancePinSize);
+        if (values.ring == navGlanceRimBand && values.markerOffset == navGlanceRimIconOffset &&
+            values.enemyOffset == navGlanceHostileTrackOffset && values.letterOffset == navGlanceCardinalOffset) return i;
+    }
+    return -1;
+}
+
 void Settings::Load() {
     const auto path = GetIniPath();
     const bool fileExists = fs::exists(path);
@@ -189,8 +223,10 @@ void Settings::Load() {
     menuHeight = static_cast<std::int32_t>(ini.GetLongValue("Menu", "Height", menuHeight));
 
     listPanelWidth = static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "Width", listPanelWidth));
-    listPanelVisible = (ini.GetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L) != 0);
     listPanelEnabled = (ini.GetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L) != 0);
+    listPanelOnOpen = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "OnOpen", listPanelOnOpen)), 0, 2);
+    panelOpenDelay = std::clamp(static_cast<float>(ini.GetLongValue("ListPanel", "OpenDelay",
+                                    static_cast<long>(panelOpenDelay * 100.0f + 0.5f))) / 100.0f, 0.0f, 3.0f);
 
     interfaceScale = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Appearance", "InterfaceScale", interfaceScale)), 50, 200);
     titleScale = std::clamp(static_cast<float>(ini.GetLongValue("Appearance", "TitleScale", static_cast<long>(titleScale * 100.0f + 0.5f))) / 100.0f, 0.5f, 3.0f);
@@ -202,10 +238,40 @@ void Settings::Load() {
     listShowOverview = (ini.GetLongValue("ListPanel", "ShowOverview", listShowOverview ? 1L : 0L) != 0);
     listShowActiveQuests = (ini.GetLongValue("ListPanel", "ShowActiveQuests", listShowActiveQuests ? 1L : 0L) != 0);
     listShowCompanions = (ini.GetLongValue("ListPanel", "ShowCompanions", listShowCompanions ? 1L : 0L) != 0);
+    listShowHolds = (ini.GetLongValue("ListPanel", "ShowHolds", listShowHolds ? 1L : 0L) != 0);
+    holdRegionsEnabled = (ini.GetLongValue("HoldMap", "Enabled", holdRegionsEnabled ? 1L : 0L) != 0);
+    holdShowOnFlatMaps = (ini.GetLongValue("HoldMap", "ShowOnFlatMaps", holdShowOnFlatMaps ? 1L : 0L) != 0);
+    holdColourStyle   = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "ColourStyle", holdColourStyle)), 0, 2);
+    holdTintStrength  = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "TintStrength", holdTintStrength)), 0, 100);
+    holdAreaStrength  = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "AreaStrength", holdAreaStrength)), 0, 100);
+    holdBorders       = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "Borders", holdBorders)), 0, 2);
+    holdBorderWidth   = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "BorderWidth", holdBorderWidth)), 1, 5);
+    holdBorderStyle   = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "BorderStyle", holdBorderStyle)), 0, 1);
+    holdShowNames     = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "ShowNames", holdShowNames)), 0, 2);
+    statCardMode      = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("StatCard", "Mode", statCardMode)), 1, 2);
+    cardCustomColors = ini.GetBoolValue("StatCard", "CustomColors", cardCustomColors);
+    ReadColor4Hex(ini, "StatCard", "BgColor", nullptr, cardBgR, cardBgG, cardBgB, cardBgA);
+    ReadColor3Hex(ini, "StatCard", "TitleColor", nullptr, cardTitleR, cardTitleG, cardTitleB);
+    ReadColor3Hex(ini, "StatCard", "BodyColor", nullptr, cardBodyR, cardBodyG, cardBodyB);
+    ReadColor4Hex(ini, "StatCard", "BorderTint", nullptr, cardBorderR, cardBorderG, cardBorderB, cardBorderA);
+    ReadColor4Hex(ini, "StatCard", "IconTint", nullptr, cardIconTintR, cardIconTintG, cardIconTintB, cardIconTintA);
+    ReadColor4Hex(ini, "StatCard", "MinimalBgColor", nullptr, minimalBgR, minimalBgG, minimalBgB, minimalBgA);
+    ReadColor4Hex(ini, "StatCard", "MinimalBorderColor", nullptr, minimalBorderR, minimalBorderG, minimalBorderB, minimalBorderA);
+    ReadColor4Hex(ini, "StatCard", "MinimalTextColor", nullptr, minimalTextR, minimalTextG, minimalTextB, minimalTextA);
+    holdBannerOffsetX = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "BannerOffsetX", holdBannerOffsetX)), -1000, 1000);
+    holdBannerOffsetY = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "BannerOffsetY", holdBannerOffsetY)), 0, 1000);
+    holdBannerEnabled = (ini.GetLongValue("HoldMap", "ShowBanner", holdBannerEnabled ? 1L : 0L) != 0);
+    holdHeaderIcons = (ini.GetLongValue("HoldMap", "HeaderIcons", holdHeaderIcons ? 1L : 0L) != 0);
+    holdHeaderIconPct = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("HoldMap", "HeaderIconSize", holdHeaderIconPct)), 50, 200);
+    ReadColor4Hex(ini, "HoldMap", "HeaderIconTint", nullptr, holdHeaderIconR, holdHeaderIconG, holdHeaderIconB, holdHeaderIconA);
+    holdHeaderIcon3D = ini.GetBoolValue("HoldMap", "HeaderIconFx3D", holdHeaderIcon3D);
+    holdHeaderIconShadow = ini.GetBoolValue("HoldMap", "HeaderIconShadow", holdHeaderIconShadow);
+    holdHeaderIconGlow = ini.GetBoolValue("HoldMap", "HeaderIconGlow", holdHeaderIconGlow);
+    holdHeaderIconGloss = ini.GetBoolValue("HoldMap", "HeaderIconGloss", holdHeaderIconGloss);
+    holdBannerCustomColor = ini.GetBoolValue("HoldMap", "BannerCustomColor", holdBannerCustomColor);
+    ReadColor4Hex(ini, "HoldMap", "BannerBgColor", nullptr, holdBannerBgR, holdBannerBgG, holdBannerBgB, holdBannerBgA);
 
-    // Clamped on read: a stale index from an INI written by a build with more
-    // tabs would index past the end of the tab table.
-    listActiveTab = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "ActiveTab", listActiveTab)), 0, 3);
+    listActiveTab = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "ActiveTab", listActiveTab)), 0, 4);
 
     listPanelMinHeightPct = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "MinHeightPct", listPanelMinHeightPct)), 0, 95);
     listPanelMaxHeightPct = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("ListPanel", "MaxHeightPct", listPanelMaxHeightPct)), 30, 95);
@@ -213,7 +279,7 @@ void Settings::Load() {
     showFilterPanel = (ini.GetLongValue("Filters", "Show", showFilterPanel ? 1L : 0L) != 0);
     filterPosX = static_cast<std::int32_t>(ini.GetLongValue("Filters", "PosX", filterPosX));
     filterPosY = static_cast<std::int32_t>(ini.GetLongValue("Filters", "PosY", filterPosY));
-    filterCollapsed = (ini.GetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L) != 0);
+    legendOnOpen = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Filters", "OnOpen", legendOnOpen)), 0, 2);
 
     localLegendAllies = (ini.GetLongValue("LocalMapLegend", "Allies", localLegendAllies ? 1L : 0L) != 0);
     localLegendHostiles = (ini.GetLongValue("LocalMapLegend", "Hostiles", localLegendHostiles ? 1L : 0L) != 0);
@@ -246,18 +312,27 @@ void Settings::Load() {
     localLegendShown = (ini.GetLongValue("LocalMapLegend", "Shown", localLegendShown ? 1L : 0L) != 0);
     localLegendPosX = static_cast<std::int32_t>(ini.GetLongValue("LocalMapLegend", "PosX", localLegendPosX));
     localLegendPosY = static_cast<std::int32_t>(ini.GetLongValue("LocalMapLegend", "PosY", localLegendPosY));
-
-    listPanelUseCustomBg = (ini.GetLongValue("ListPanel", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L) != 0);
-    listPanelBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("ListPanel", "BgIndex", listPanelBgIndex)));
     {
-        const bool legacyImage = ini.GetLongValue("Filters", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L) != 0;
-        const long fallback = static_cast<long>(legacyImage ? LegendBg::Image : LegendBg::Global);
-        legendBgMode = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Filters", "BgMode", fallback)),
-                                  0, static_cast<std::int32_t>(LegendBg::None));
+        const bool hasLegacyStyle = ini.GetValue("Filters", "BgMode") || ini.GetValue("ListPanel", "UseCustomBg");
+        const bool legacyImage    = ini.GetLongValue("ListPanel", "UseCustomBg", 1L) != 0;
+        const long legacyMode     = ini.GetLongValue("Filters", "BgMode", legacyImage ? 2L : 0L);
+        const PanelBg legacyStyle = !hasLegacyStyle ? static_cast<PanelBg>(panelBgMode) : legacyMode == 2 ? PanelBg::Image : PanelBg::Color;
+        const long legacyBgIndex  = ini.GetLongValue("Filters", "BgIndex", ini.GetLongValue("ListPanel", "BgIndex", panelBgIndex));
+        panelBgMode = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("PanelStyle", "Style", static_cast<long>(legacyStyle))),
+                                 0, static_cast<std::int32_t>(PanelBg::Gilded));
+        panelCustomColors = ini.GetBoolValue("PanelStyle", "CustomColors", legacyMode == 1);
+        panelBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("PanelStyle", "BgIndex", legacyBgIndex)));
+        panelCollapsedStyle = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("PanelStyle", "Collapsed", panelCollapsedStyle)),
+                                         0, static_cast<std::int32_t>(CollapsedStyle::Banner));
     }
-    legendBgIndex = std::max(0, static_cast<int>(ini.GetLongValue("Filters", "BgIndex", listPanelBgIndex)));
+    ReadColor3Hex(ini, "PanelStyle", "TitleColor", nullptr, panelTitleR, panelTitleG, panelTitleB);
+    ReadColor3Hex(ini, "PanelStyle", "BodyColor", nullptr, panelBodyR, panelBodyG, panelBodyB);
+    ReadColor4Hex(ini, "PanelStyle", "IconTint", nullptr, panelIconTintR, panelIconTintG, panelIconTintB, panelIconTintA);
     legendIconDiscs = (ini.GetLongValue("Filters", "IconDiscs", legendIconDiscs ? 1L : 0L) != 0);
-    ReadColor3Hex(ini, "Filters", "TextColor", nullptr, legendTextR, legendTextG, legendTextB);
+    legendIcon3D = (ini.GetLongValue("Filters", "IconFx3D", legendIcon3D ? 1L : 0L) != 0);
+    legendIconShadow = (ini.GetLongValue("Filters", "IconShadow", legendIconShadow ? 1L : 0L) != 0);
+    legendIconGlow = (ini.GetLongValue("Filters", "IconGlow", legendIconGlow ? 1L : 0L) != 0);
+    legendIconGloss = (ini.GetLongValue("Filters", "IconGloss", legendIconGloss ? 1L : 0L) != 0);
     legendIconSizePct = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("Filters", "IconSizePct", legendIconSizePct)), 50, 400);
     ReadColor4Hex(ini, "Filters", "IconDiscColor", nullptr, legendDiscR, legendDiscG, legendDiscB, legendDiscA);
     ReadColor4Hex(ini, "Filters", "IconRingColor", nullptr, legendRingR, legendRingG, legendRingB, legendRingA);
@@ -268,7 +343,6 @@ void Settings::Load() {
     statCardOffsetX = static_cast<std::int32_t>(ini.GetLongValue("StatCard", "OffsetX", statCardOffsetX));
     statCardOffsetY = static_cast<std::int32_t>(ini.GetLongValue("StatCard", "OffsetY", statCardOffsetY));
     markerHoverRange = std::clamp(static_cast<std::int32_t>(ini.GetLongValue("StatCard", "HoverRange", markerHoverRange)), 0, 150);
-    statCardShowDetails = (ini.GetLongValue("StatCard", "ShowDetails", statCardShowDetails ? 1L : 0L) != 0);
     statCardShowType = (ini.GetLongValue("StatCard", "ShowType", statCardShowType ? 1L : 0L) != 0);
     statCardShowHold = (ini.GetLongValue("StatCard", "ShowHold", statCardShowHold ? 1L : 0L) != 0);
     statCardShowDistance = (ini.GetLongValue("StatCard", "ShowDistance", statCardShowDistance ? 1L : 0L) != 0);
@@ -307,12 +381,14 @@ void Settings::Load() {
     navGlanceRimIconOffset = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlanceRimIconOffset", navGlanceRimIconOffset)), -40, 40);
     ReadColor4Hex(ini, "NavigationOverlay", "GlanceBorderColor", nullptr,
                   navGlanceBorderR, navGlanceBorderG, navGlanceBorderB, navGlanceBorderA);
+    navGlanceGilded = (ini.GetLongValue("NavigationOverlay", "GlanceGilded", navGlanceGilded ? 1L : 0L) != 0);
     navGlanceRimBand = (ini.GetLongValue("NavigationOverlay", "GlanceRimBand", navGlanceRimBand ? 1L : 0L) != 0);
     ReadColor4Hex(ini, "NavigationOverlay", "GlanceRimBandColor", nullptr,
                   navGlanceRimBandR, navGlanceRimBandG, navGlanceRimBandB, navGlanceRimBandA);
     navGlanceHostileTrackOffset = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlanceHostileTrackOffset", navGlanceHostileTrackOffset)), -40, 40);
     navGlanceShowLabel = (ini.GetLongValue("NavigationOverlay", "GlanceShowLabel", navGlanceShowLabel ? 1L : 0L) != 0);
     navGlanceLabelScale = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "GlanceLabelScale", navGlanceLabelScale)), 0.5f, 3.0f);
+    navGlanceLabelGilded = (ini.GetLongValue("NavigationOverlay", "GlanceLabelGilded", navGlanceLabelGilded ? 1L : 0L) != 0);
     ReadColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", nullptr, navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     navGlanceLabelShowDistance = (ini.GetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L) != 0);
     navGlanceLabelCombatEnemy = (ini.GetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L) != 0);
@@ -325,15 +401,24 @@ void Settings::Load() {
     navInspectModeToggleKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectModeToggleKeyDIK", navInspectModeToggleKey));
     navInspectModeToggleModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectModeToggleModifier", navInspectModeToggleModifier));
     navInspectDefaultMode = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectDefaultMode", navInspectDefaultMode)), 0, 1);
+    navInspectGilded = (ini.GetLongValue("NavigationOverlay", "InspectGilded", navInspectGilded ? 1L : 0L) != 0);
+    navInspectOrientation = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectOrientation", navInspectOrientation)), 0, 1);
     navInspectRadarRangeUnits = std::max(static_cast<float>(ini.GetLongValue("NavigationOverlay", "InspectRadarRangeUnits", static_cast<long>(navInspectRadarRangeUnits))), 100.0f);
     navInspectOpacity = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "InspectOpacity", navInspectOpacity)), 0.2f, 1.0f);
     navGlanceRangeUnits = std::max(static_cast<float>(ini.GetLongValue("NavigationOverlay", "GlanceRangeUnits", static_cast<long>(navGlanceRangeUnits))), 200.0f);
+    navGlanceRangeIndoorUnits = std::max(static_cast<float>(ini.GetLongValue("NavigationOverlay", "GlanceRangeIndoorUnits", static_cast<long>(navGlanceRangeUnits))), 200.0f);
     navFloorSlice = ini.GetLongValue("NavigationOverlay", "FloorSlice", navFloorSlice ? 1L : 0L) != 0;
     navFloorSliceAboveUnits = std::clamp(static_cast<float>(ini.GetLongValue("NavigationOverlay", "FloorSliceAboveUnits", static_cast<long>(navFloorSliceAboveUnits))), 100.0f, 2000.0f);
     navLookSharpFraming = ini.GetLongValue("NavigationOverlay", "LookSharpFraming", navLookSharpFraming ? 1L : 0L) != 0;
     navLookFramingStrength = std::clamp(static_cast<float>(ini.GetDoubleValue("NavigationOverlay", "LookFramingStrength", navLookFramingStrength)), 0.0f, 1.0f);
     navQuickMarkKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "QuickMarkKeyDIK", navQuickMarkKey));
     navQuickMarkModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "QuickMarkModifier", navQuickMarkModifier));
+    navInspectRouteKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectRouteKeyDIK", navInspectRouteKey));
+    navInspectRouteModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectRouteModifier", navInspectRouteModifier));
+    navInspectNextCategoryKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectNextCategoryKeyDIK", navInspectNextCategoryKey));
+    navInspectNextCategoryModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectNextCategoryModifier", navInspectNextCategoryModifier));
+    navInspectPreviousCategoryKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectPreviousCategoryKeyDIK", navInspectPreviousCategoryKey));
+    navInspectPreviousCategoryModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "InspectPreviousCategoryModifier", navInspectPreviousCategoryModifier));
     navGlanceToggleKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "GlanceToggleKeyDIK", navGlanceToggleKey));
     navGlanceToggleModifier = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "GlanceToggleModifier", navGlanceToggleModifier));
     lootBeamToggleKey = static_cast<std::int32_t>(ini.GetLongValue("NavigationOverlay", "LootBeamToggleKeyDIK", lootBeamToggleKey));
@@ -349,6 +434,14 @@ void Settings::Load() {
     controllerInspectAddMarkerButton = loadControllerButton("InspectAddMarkerButton", controllerInspectAddMarkerButton);
     controllerInspectSwitchViewButton = loadControllerButton("InspectSwitchViewButton", controllerInspectSwitchViewButton);
     controllerInspectPathTrackingButton = loadControllerButton("InspectPathTrackingButton", controllerInspectPathTrackingButton);
+    controllerInspectRouteButton = loadControllerButton("InspectRouteButton", controllerInspectRouteButton);
+    controllerInspectNextCategoryButton = loadControllerButton("InspectNextCategoryButton", controllerInspectNextCategoryButton);
+    controllerInspectPreviousCategoryButton = loadControllerButton("InspectPreviousCategoryButton", controllerInspectPreviousCategoryButton);
+    controllerInspectZoomInButton = loadControllerButton("InspectZoomInButton", controllerInspectZoomInButton);
+    controllerInspectZoomOutButton = loadControllerButton("InspectZoomOutButton", controllerInspectZoomOutButton);
+    controllerTakePictureButton = loadControllerButton("TakePictureButton", controllerTakePictureButton);
+    controllerTakePictureGesture = std::clamp(static_cast<std::int32_t>(
+        ini.GetLongValue("Controller", "TakePictureGesture", controllerTakePictureGesture)), 0, 2);
 
     // Look & Pin. Own section on purpose -- see the Settings.h comment.
     lookPinEnabled = (ini.GetLongValue("LookPin", "Enabled", lookPinEnabled ? 1L : 0L) != 0);
@@ -550,12 +643,14 @@ void Settings::Load() {
     cursorVerboseLog = (ini.GetLongValue("Logging", "CursorVerboseLog", cursorVerboseLog ? 1L : 0L) != 0);
     hudMarkerLog = (ini.GetLongValue("Logging", "HUDMarkerLog", hudMarkerLog ? 1L : 0L) != 0);
     rimMarkerLog = (ini.GetLongValue("Logging", "RimMarkerLog", rimMarkerLog ? 1L : 0L) != 0);
+    snapshotLog = (ini.GetLongValue("Logging", "SnapshotLog", snapshotLog ? 1L : 0L) != 0);
     navRouteLog = (ini.GetLongValue("Logging", "NavRouteLog", navRouteLog ? 1L : 0L) != 0);
     beaconVerboseLog = (ini.GetLongValue("Logging", "BeaconVerboseLog", beaconVerboseLog ? 1L : 0L) != 0);
     lootBeamPerfLog = (ini.GetLongValue("Logging", "LootBeamPerfLog", lootBeamPerfLog ? 1L : 0L) != 0);
 
     questRowLog = (ini.GetLongValue("Logging", "QuestRowLog", questRowLog ? 1L : 0L) != 0);
     mapStatsLog = (ini.GetLongValue("Logging", "MapStatsLog", mapStatsLog ? 1L : 0L) != 0);
+    holdAreaLog = (ini.GetLongValue("Logging", "HoldAreaLog", holdAreaLog ? 1L : 0L) != 0);
     mapPinProjectionLog = (ini.GetLongValue("Logging", "MapPinProjectionLog", mapPinProjectionLog ? 1L : 0L) != 0);
     minimapSnapshotLog = (ini.GetLongValue("Logging", "MinimapSnapshotLog", minimapSnapshotLog ? 1L : 0L) != 0);
     minimapPerfLog = (ini.GetLongValue("Logging", "MinimapPerfLog", minimapPerfLog ? 1L : 0L) != 0);
@@ -613,9 +708,14 @@ void Settings::Load() {
     clearedBadgeSize = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "ClearedSize", static_cast<long>(clearedBadgeSize * 100.0f + 0.5f))) / 100.0f, 1.0f, 12.0f);
     ReadColor4Hex(ini, "Markers", "ClearedColor", "ClearedColor", clearedBadgeColorR, clearedBadgeColorG, clearedBadgeColorB, clearedBadgeColorA);
     markerImageEnabled = (ini.GetLongValue("Markers", "ImageEnabled", markerImageEnabled ? 1L : 0L) != 0);
+    autoPictures = (ini.GetLongValue("Markers", "AutoPictures", autoPictures ? 1L : 0L) != 0);
+    takePictureKey = static_cast<std::int32_t>(ini.GetLongValue("Markers", "TakePictureKeyDIK", takePictureKey));
+    takePictureModifier = static_cast<std::int32_t>(ini.GetLongValue("Markers", "TakePictureModifier", takePictureModifier));
     // Old ImageWidth was a fraction; not migrated, it would read as a px minimum.
     markerImageMinWidth = std::clamp(static_cast<int>(ini.GetLongValue("Markers", "ImageMinWidth", markerImageMinWidth)), 0, 800);
     markerImageAlpha = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "ImageAlpha", static_cast<long>(markerImageAlpha * 100.0f + 0.5f))) / 100.0f, 0.0f, 1.0f);
+    markerImageFadeHeight = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "ImageFadeHeight", static_cast<long>(markerImageFadeHeight * 100.0f + 0.5f))) / 100.0f, 0.1f, 1.0f);
+    markerImageFadeStrength = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "ImageFadeStrength", static_cast<long>(markerImageFadeStrength * 100.0f + 0.5f))) / 100.0f, 0.0f, 1.0f);
     markerHoverOffsetX = static_cast<std::int32_t>(ini.GetLongValue("Markers", "HoverOffsetX", markerHoverOffsetX));
     markerHoverOffsetY = static_cast<std::int32_t>(ini.GetLongValue("Markers", "HoverOffsetY", markerHoverOffsetY));
 
@@ -623,8 +723,10 @@ void Settings::Load() {
     ReadColor3Hex(ini, "Appearance", "BodyColor", nullptr, bodyColorR, bodyColorG, bodyColorB);
     ReadColor4Hex(ini, "Appearance", "BgColor", nullptr, bgColorR, bgColorG, bgColorB, bgColorA);
     ReadColor4Hex(ini, "Appearance", "BorderColor", nullptr, borderColorR, borderColorG, borderColorB, borderColorA);
-    ReadColor4Hex(ini, "Filters", "BgColor", nullptr, legendBgR, legendBgG, legendBgB, legendBgA);
-    ReadColor4Hex(ini, "Filters", "BorderColor", nullptr, legendBorderR, legendBorderG, legendBorderB, legendBorderA);
+    ReadColor4Hex(ini, "Filters", "BgColor", nullptr, panelBgR, panelBgG, panelBgB, panelBgA);
+    ReadColor4Hex(ini, "Filters", "BorderColor", nullptr, panelBorderR, panelBorderG, panelBorderB, panelBorderA);
+    ReadColor4Hex(ini, "PanelStyle", "BgColor", nullptr, panelBgR, panelBgG, panelBgB, panelBgA);
+    ReadColor4Hex(ini, "PanelStyle", "BorderColor", nullptr, panelBorderR, panelBorderG, panelBorderB, panelBorderA);
     ReadColor4Hex(ini, "Appearance", "HighlightColor", nullptr, highlightColorR, highlightColorG, highlightColorB, highlightColorA);
     ReadColor4Hex(ini, "Appearance", "TabColor", nullptr, tabColorR, tabColorG, tabColorB, tabColorA);
 
@@ -670,11 +772,13 @@ void Settings::Save() {
     ini.SetLongValue("Logging", "CursorVerboseLog", cursorVerboseLog ? 1L : 0L);
     ini.SetLongValue("Logging", "HUDMarkerLog", hudMarkerLog ? 1L : 0L);
     ini.SetLongValue("Logging", "RimMarkerLog", rimMarkerLog ? 1L : 0L);
+    ini.SetLongValue("Logging", "SnapshotLog", snapshotLog ? 1L : 0L);
     ini.SetLongValue("Logging", "NavRouteLog", navRouteLog ? 1L : 0L);
     ini.SetLongValue("Logging", "BeaconVerboseLog", beaconVerboseLog ? 1L : 0L);
     ini.SetLongValue("Logging", "LootBeamPerfLog", lootBeamPerfLog ? 1L : 0L);
     ini.SetLongValue("Logging", "QuestRowLog", questRowLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MapStatsLog", mapStatsLog ? 1L : 0L);
+    ini.SetLongValue("Logging", "HoldAreaLog", holdAreaLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MapPinProjectionLog", mapPinProjectionLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MinimapSnapshotLog", minimapSnapshotLog ? 1L : 0L);
     ini.SetLongValue("Logging", "MinimapPerfLog", minimapPerfLog ? 1L : 0L);
@@ -688,22 +792,61 @@ void Settings::Save() {
     ini.SetLongValue("Menu", "Height", menuHeight);
 
     ini.SetLongValue("ListPanel", "Width", listPanelWidth);
-    ini.SetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L);
     ini.SetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L);
+    ini.SetLongValue("ListPanel", "OnOpen", listPanelOnOpen);
+    ini.SetLongValue("ListPanel", "OpenDelay", static_cast<long>(panelOpenDelay * 100.0f + 0.5f));
     ini.SetLongValue("ListPanel", "ShowOverview", listShowOverview ? 1L : 0L);
     ini.SetLongValue("ListPanel", "ShowActiveQuests", listShowActiveQuests ? 1L : 0L);
     ini.SetLongValue("ListPanel", "ShowCompanions", listShowCompanions ? 1L : 0L);
+    ini.SetLongValue("ListPanel", "ShowHolds", listShowHolds ? 1L : 0L);
+    ini.SetLongValue("HoldMap", "Enabled", holdRegionsEnabled ? 1L : 0L);
+    ini.SetLongValue("HoldMap", "ShowOnFlatMaps", holdShowOnFlatMaps ? 1L : 0L);
+    ini.SetLongValue("HoldMap", "ColourStyle", holdColourStyle);
+    ini.SetLongValue("HoldMap", "TintStrength", holdTintStrength);
+    ini.SetLongValue("HoldMap", "AreaStrength", holdAreaStrength);
+    ini.SetLongValue("HoldMap", "Borders", holdBorders);
+    ini.SetLongValue("HoldMap", "BorderWidth", holdBorderWidth);
+    ini.SetLongValue("HoldMap", "BorderStyle", holdBorderStyle);
+    ini.SetLongValue("HoldMap", "ShowNames", holdShowNames);
+    ini.SetLongValue("StatCard", "Mode", statCardMode);
+    ini.SetBoolValue("StatCard", "CustomColors", cardCustomColors);
+    WriteColor4Hex(ini, "StatCard", "BgColor", cardBgR, cardBgG, cardBgB, cardBgA);
+    WriteColor3Hex(ini, "StatCard", "TitleColor", cardTitleR, cardTitleG, cardTitleB);
+    WriteColor3Hex(ini, "StatCard", "BodyColor", cardBodyR, cardBodyG, cardBodyB);
+    WriteColor4Hex(ini, "StatCard", "BorderTint", cardBorderR, cardBorderG, cardBorderB, cardBorderA);
+    WriteColor4Hex(ini, "StatCard", "IconTint", cardIconTintR, cardIconTintG, cardIconTintB, cardIconTintA);
+    WriteColor4Hex(ini, "StatCard", "MinimalBgColor", minimalBgR, minimalBgG, minimalBgB, minimalBgA);
+    WriteColor4Hex(ini, "StatCard", "MinimalBorderColor", minimalBorderR, minimalBorderG, minimalBorderB, minimalBorderA);
+    WriteColor4Hex(ini, "StatCard", "MinimalTextColor", minimalTextR, minimalTextG, minimalTextB, minimalTextA);
+    ini.SetLongValue("HoldMap", "BannerOffsetX", holdBannerOffsetX);
+    ini.SetLongValue("HoldMap", "BannerOffsetY", holdBannerOffsetY);
+    ini.SetLongValue("HoldMap", "ShowBanner", holdBannerEnabled ? 1L : 0L);
+    ini.SetLongValue("HoldMap", "HeaderIcons", holdHeaderIcons ? 1L : 0L);
+    ini.SetLongValue("HoldMap", "HeaderIconSize", holdHeaderIconPct);
+    WriteColor4Hex(ini, "HoldMap", "HeaderIconTint", holdHeaderIconR, holdHeaderIconG, holdHeaderIconB, holdHeaderIconA);
+    ini.SetBoolValue("HoldMap", "HeaderIconFx3D", holdHeaderIcon3D);
+    ini.SetBoolValue("HoldMap", "HeaderIconShadow", holdHeaderIconShadow);
+    ini.SetBoolValue("HoldMap", "HeaderIconGlow", holdHeaderIconGlow);
+    ini.SetBoolValue("HoldMap", "HeaderIconGloss", holdHeaderIconGloss);
+    ini.SetBoolValue("HoldMap", "BannerCustomColor", holdBannerCustomColor);
+    WriteColor4Hex(ini, "HoldMap", "BannerBgColor", holdBannerBgR, holdBannerBgG, holdBannerBgB, holdBannerBgA);
     ini.SetLongValue("ListPanel", "ActiveTab", listActiveTab);
     ini.SetLongValue("ListPanel", "PosX", listPanelPosX);
     ini.SetLongValue("ListPanel", "PosY", listPanelPosY);
     ini.SetLongValue("ListPanel", "MinHeightPct", listPanelMinHeightPct);
     ini.SetLongValue("ListPanel", "MaxHeightPct", listPanelMaxHeightPct);
-    ini.SetLongValue("ListPanel", "UseCustomBg", listPanelUseCustomBg ? 1L : 0L);
-    ini.SetLongValue("ListPanel", "BgIndex", listPanelBgIndex);
-    ini.SetLongValue("Filters", "BgMode", legendBgMode);
-    ini.SetLongValue("Filters", "BgIndex", legendBgIndex);
+    ini.SetLongValue("PanelStyle", "Style", panelBgMode);
+    ini.SetLongValue("PanelStyle", "BgIndex", panelBgIndex);
+    ini.SetLongValue("PanelStyle", "Collapsed", panelCollapsedStyle);
+    ini.SetBoolValue("PanelStyle", "CustomColors", panelCustomColors);
+    WriteColor3Hex(ini, "PanelStyle", "TitleColor", panelTitleR, panelTitleG, panelTitleB);
+    WriteColor3Hex(ini, "PanelStyle", "BodyColor", panelBodyR, panelBodyG, panelBodyB);
+    WriteColor4Hex(ini, "PanelStyle", "IconTint", panelIconTintR, panelIconTintG, panelIconTintB, panelIconTintA);
     ini.SetLongValue("Filters", "IconDiscs", legendIconDiscs ? 1L : 0L);
-    WriteColor3Hex(ini, "Filters", "TextColor", legendTextR, legendTextG, legendTextB);
+    ini.SetLongValue("Filters", "IconFx3D", legendIcon3D ? 1L : 0L);
+    ini.SetLongValue("Filters", "IconShadow", legendIconShadow ? 1L : 0L);
+    ini.SetLongValue("Filters", "IconGlow", legendIconGlow ? 1L : 0L);
+    ini.SetLongValue("Filters", "IconGloss", legendIconGloss ? 1L : 0L);
     ini.SetLongValue("Filters", "IconSizePct", legendIconSizePct);
     WriteColor4Hex(ini, "Filters", "IconDiscColor", legendDiscR, legendDiscG, legendDiscB, legendDiscA);
     WriteColor4Hex(ini, "Filters", "IconRingColor", legendRingR, legendRingG, legendRingB, legendRingA);
@@ -714,7 +857,7 @@ void Settings::Save() {
     ini.SetLongValue("Filters", "Show", showFilterPanel ? 1L : 0L);
     ini.SetLongValue("Filters", "PosX", filterPosX);
     ini.SetLongValue("Filters", "PosY", filterPosY);
-    ini.SetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L);
+    ini.SetLongValue("Filters", "OnOpen", legendOnOpen);
     WriteLocalMapLegend(ini, *this);
 
     ini.SetLongValue("StatCard", "NoteScale", static_cast<long>(noteTextScale * 100.0f + 0.5f));
@@ -722,7 +865,6 @@ void Settings::Save() {
     ini.SetLongValue("StatCard", "OffsetX", statCardOffsetX);
     ini.SetLongValue("StatCard", "OffsetY", statCardOffsetY);
     ini.SetLongValue("StatCard", "HoverRange", markerHoverRange);
-    ini.SetLongValue("StatCard", "ShowDetails", statCardShowDetails ? 1L : 0L);
     ini.SetLongValue("StatCard", "ShowType", statCardShowType ? 1L : 0L);
     ini.SetLongValue("StatCard", "ShowHold", statCardShowHold ? 1L : 0L);
     ini.SetLongValue("StatCard", "ShowDistance", statCardShowDistance ? 1L : 0L);
@@ -754,12 +896,14 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "GlanceRimIconOffset", navGlanceRimIconOffset);
     WriteColor4Hex(ini, "NavigationOverlay", "GlanceBorderColor",
                    navGlanceBorderR, navGlanceBorderG, navGlanceBorderB, navGlanceBorderA);
+    ini.SetLongValue("NavigationOverlay", "GlanceGilded", navGlanceGilded ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceRimBand", navGlanceRimBand ? 1L : 0L);
     WriteColor4Hex(ini, "NavigationOverlay", "GlanceRimBandColor",
                    navGlanceRimBandR, navGlanceRimBandG, navGlanceRimBandB, navGlanceRimBandA);
     ini.SetLongValue("NavigationOverlay", "GlanceHostileTrackOffset", navGlanceHostileTrackOffset);
     ini.SetLongValue("NavigationOverlay", "GlanceShowLabel", navGlanceShowLabel ? 1L : 0L);
     ini.SetDoubleValue("NavigationOverlay", "GlanceLabelScale", navGlanceLabelScale);
+    ini.SetLongValue("NavigationOverlay", "GlanceLabelGilded", navGlanceLabelGilded ? 1L : 0L);
     WriteColor3Hex(ini, "NavigationOverlay", "GlanceLabelColor", navGlanceLabelColorR, navGlanceLabelColorG, navGlanceLabelColorB);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelShowDistance", navGlanceLabelShowDistance ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceLabelCombatEnemy", navGlanceLabelCombatEnemy ? 1L : 0L);
@@ -771,15 +915,24 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "InspectModeToggleKeyDIK", navInspectModeToggleKey);
     ini.SetLongValue("NavigationOverlay", "InspectModeToggleModifier", navInspectModeToggleModifier);
     ini.SetLongValue("NavigationOverlay", "InspectDefaultMode", navInspectDefaultMode);
+    ini.SetLongValue("NavigationOverlay", "InspectGilded", navInspectGilded ? 1L : 0L);
+    ini.SetLongValue("NavigationOverlay", "InspectOrientation", navInspectOrientation);
     ini.SetLongValue("NavigationOverlay", "InspectRadarRangeUnits", static_cast<long>(navInspectRadarRangeUnits));
     ini.SetDoubleValue("NavigationOverlay", "InspectOpacity", navInspectOpacity);
     ini.SetLongValue("NavigationOverlay", "GlanceRangeUnits", static_cast<long>(navGlanceRangeUnits));
+    ini.SetLongValue("NavigationOverlay", "GlanceRangeIndoorUnits", static_cast<long>(navGlanceRangeIndoorUnits));
     ini.SetLongValue("NavigationOverlay", "FloorSlice", navFloorSlice ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "FloorSliceAboveUnits", static_cast<long>(navFloorSliceAboveUnits));
     ini.SetLongValue("NavigationOverlay", "LookSharpFraming", navLookSharpFraming ? 1L : 0L);
     ini.SetDoubleValue("NavigationOverlay", "LookFramingStrength", navLookFramingStrength);
     ini.SetLongValue("NavigationOverlay", "QuickMarkKeyDIK", navQuickMarkKey);
     ini.SetLongValue("NavigationOverlay", "QuickMarkModifier", navQuickMarkModifier);
+    ini.SetLongValue("NavigationOverlay", "InspectRouteKeyDIK", navInspectRouteKey);
+    ini.SetLongValue("NavigationOverlay", "InspectRouteModifier", navInspectRouteModifier);
+    ini.SetLongValue("NavigationOverlay", "InspectNextCategoryKeyDIK", navInspectNextCategoryKey);
+    ini.SetLongValue("NavigationOverlay", "InspectNextCategoryModifier", navInspectNextCategoryModifier);
+    ini.SetLongValue("NavigationOverlay", "InspectPreviousCategoryKeyDIK", navInspectPreviousCategoryKey);
+    ini.SetLongValue("NavigationOverlay", "InspectPreviousCategoryModifier", navInspectPreviousCategoryModifier);
     ini.SetLongValue("NavigationOverlay", "GlanceToggleKeyDIK", navGlanceToggleKey);
     ini.SetLongValue("NavigationOverlay", "GlanceToggleModifier", navGlanceToggleModifier);
     ini.SetLongValue("NavigationOverlay", "LootBeamToggleKeyDIK", lootBeamToggleKey);
@@ -790,6 +943,13 @@ void Settings::Save() {
     ini.SetLongValue("Controller", "InspectAddMarkerButton", controllerInspectAddMarkerButton);
     ini.SetLongValue("Controller", "InspectSwitchViewButton", controllerInspectSwitchViewButton);
     ini.SetLongValue("Controller", "InspectPathTrackingButton", controllerInspectPathTrackingButton);
+    ini.SetLongValue("Controller", "InspectRouteButton", controllerInspectRouteButton);
+    ini.SetLongValue("Controller", "InspectNextCategoryButton", controllerInspectNextCategoryButton);
+    ini.SetLongValue("Controller", "InspectPreviousCategoryButton", controllerInspectPreviousCategoryButton);
+    ini.SetLongValue("Controller", "InspectZoomInButton", controllerInspectZoomInButton);
+    ini.SetLongValue("Controller", "InspectZoomOutButton", controllerInspectZoomOutButton);
+    ini.SetLongValue("Controller", "TakePictureButton", controllerTakePictureButton);
+    ini.SetLongValue("Controller", "TakePictureGesture", controllerTakePictureGesture);
 
     // Look & Pin, own [LookPin] section -- mirrors the Load() block above.
     ini.SetLongValue("LookPin", "Enabled", lookPinEnabled ? 1L : 0L);
@@ -995,9 +1155,14 @@ void Settings::Save() {
     ini.SetLongValue("Markers", "ClearedSize", static_cast<long>(clearedBadgeSize * 100.0f + 0.5f));
     WriteColor4Hex(ini, "Markers", "ClearedColor", clearedBadgeColorR, clearedBadgeColorG, clearedBadgeColorB, clearedBadgeColorA);
     ini.SetLongValue("Markers", "ImageEnabled", markerImageEnabled ? 1L : 0L);
+    ini.SetLongValue("Markers", "AutoPictures", autoPictures ? 1L : 0L);
+    ini.SetLongValue("Markers", "TakePictureKeyDIK", takePictureKey);
+    ini.SetLongValue("Markers", "TakePictureModifier", takePictureModifier);
     ini.SetLongValue("Markers", "ImageMinWidth", markerImageMinWidth);
     ini.Delete("Markers", "ImageWidth");
     ini.SetLongValue("Markers", "ImageAlpha", static_cast<long>(markerImageAlpha * 100.0f + 0.5f));
+    ini.SetLongValue("Markers", "ImageFadeHeight", static_cast<long>(markerImageFadeHeight * 100.0f + 0.5f));
+    ini.SetLongValue("Markers", "ImageFadeStrength", static_cast<long>(markerImageFadeStrength * 100.0f + 0.5f));
     ini.SetLongValue("Markers", "HoverOffsetX", markerHoverOffsetX);
     ini.SetLongValue("Markers", "HoverOffsetY", markerHoverOffsetY);
 
@@ -1005,8 +1170,8 @@ void Settings::Save() {
     WriteColor3Hex(ini, "Appearance", "BodyColor", bodyColorR, bodyColorG, bodyColorB);
     WriteColor4Hex(ini, "Appearance", "BgColor", bgColorR, bgColorG, bgColorB, bgColorA);
     WriteColor4Hex(ini, "Appearance", "BorderColor", borderColorR, borderColorG, borderColorB, borderColorA);
-    WriteColor4Hex(ini, "Filters", "BgColor", legendBgR, legendBgG, legendBgB, legendBgA);
-    WriteColor4Hex(ini, "Filters", "BorderColor", legendBorderR, legendBorderG, legendBorderB, legendBorderA);
+    WriteColor4Hex(ini, "PanelStyle", "BgColor", panelBgR, panelBgG, panelBgB, panelBgA);
+    WriteColor4Hex(ini, "PanelStyle", "BorderColor", panelBorderR, panelBorderG, panelBorderB, panelBorderA);
     WriteColor4Hex(ini, "Appearance", "HighlightColor", highlightColorR, highlightColorG, highlightColorB, highlightColorA);
     WriteColor4Hex(ini, "Appearance", "TabColor", tabColorR, tabColorG, tabColorB, tabColorA);
 
@@ -1046,11 +1211,9 @@ void Settings::SavePositions() {
     ini.SetLongValue("ListPanel", "PosX", listPanelPosX);
     ini.SetLongValue("ListPanel", "PosY", listPanelPosY);
     ini.SetLongValue("ListPanel", "ActiveTab", listActiveTab);
-    ini.SetLongValue("ListPanel", "Visible", listPanelVisible ? 1L : 0L);
     ini.SetLongValue("ListPanel", "Enabled", listPanelEnabled ? 1L : 0L);
     ini.SetLongValue("Filters", "PosX", filterPosX);
     ini.SetLongValue("Filters", "PosY", filterPosY);
-    ini.SetLongValue("Filters", "Collapsed", filterCollapsed ? 1L : 0L);
 
     if (!EnsureIniDirectory(path)) {
         return;

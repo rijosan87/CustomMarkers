@@ -2,7 +2,6 @@
 
 // Handles custom ImGui font loading and fallback configuration.
 
-
 #include <imgui.h>
 #include <string>
 #include <vector>
@@ -17,12 +16,16 @@ public:
     void LoadFonts(ImGuiIO& io);
     ImFont* GetBaseFont() const { return baseFont; }
     ImFont* GetHeadingFont() const { return headingFont; }
-    const ImWchar* GetGlyphRanges(const std::string& language, ImGuiIO& io);
+
+    bool HeadingUsesSpacedCaps() const { return spacedHeadings; }
 private:
     FontManager() = default;
     FontManager(const FontManager&) = delete;
     FontManager& operator=(const FontManager&) = delete;
-    std::string GetFontPath(const std::string& language);
+
+    std::string GetFontPath(const std::string& language, bool allowEnglish);
+    std::string GetHeadingFontPath(const std::string& language, bool allowEnglish);
     ImFont* baseFont = nullptr;
     ImFont* headingFont = nullptr;
+    bool spacedHeadings = false;
 };

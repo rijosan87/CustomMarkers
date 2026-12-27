@@ -62,14 +62,20 @@ namespace {
 
     // Tracks last suppress state so we only log on transitions, not every frame.
     static bool s_lastSuppressState = false;
-    constexpr std::uint64_t kCameraSettleMs = 150;
-    float                   g_lastWorldToCam[4][4]{};
-    std::uint64_t           g_lastCameraMoveTick = 0;
-    std::atomic<bool>       g_cameraMoving{ false };
+
+    constexpr float                       kSlideScreensPerSec = 0.15f;
+    constexpr std::chrono::milliseconds   kSlideSettle{ 50 };
+    float                                 g_previousWorldToCam[4][4]{};
+    float                                 g_currentWorldToCam[4][4]{};
+    float                                 g_cameraStepSecs = 0.0f;
+    std::chrono::steady_clock::time_point g_lastCameraSample{};
+    std::chrono::steady_clock::time_point g_lastSlideTime{};
+    std::atomic<bool>                     g_markerSliding{ false };
 
     RE::MapMenu*            g_hoverPassMenu = nullptr;
 
-    void UpdateCameraMotion(RE::MapMenu* a_menu) {
+    void SampleCamera(RE::MapMenu* a_menu) {
+        g_cameraStepSecs = 0.0f;
         auto root = a_menu->GetRuntimeData2()->camera.cameraRoot;
         if (!root) return;
         auto& children = root->GetChildren();
@@ -77,29 +83,27 @@ namespace {
         auto* camera = netimmerse_cast<RE::NiCamera*>(children[0].get());
         if (!camera) return;
 
-        // The vanilla map camera keeps drifting by float noise after it stops, so
-        // compare against the last accepted matrix with a relative threshold.
-        constexpr float kMoveEpsilon = 1e-4f;
-        const auto& worldToCam = camera->GetRuntimeData().worldToCam;
-        const std::uint64_t now = GetTickCount64();
-        float maxDelta = 0.0f;
-        for (int r = 0; r < 4; ++r) {
-            for (int c = 0; c < 4; ++c) {
-                const float ref = g_lastWorldToCam[r][c];
-                const float d = std::fabs(worldToCam[r][c] - ref) / (std::max)(1.0f, std::fabs(ref));
-                maxDelta = (std::max)(maxDelta, d);
+        std::memcpy(g_previousWorldToCam, g_currentWorldToCam, sizeof(g_previousWorldToCam));
+        std::memcpy(g_currentWorldToCam, camera->GetRuntimeData().worldToCam, sizeof(g_currentWorldToCam));
+        const auto  now  = std::chrono::steady_clock::now();
+        const float secs = std::chrono::duration<float>(now - g_lastCameraSample).count();
+        g_lastCameraSample = now;
+        if (secs < 0.25f) g_cameraStepSecs = secs;
             }
-        }
-        if (maxDelta > kMoveEpsilon) {
-            std::memcpy(g_lastWorldToCam, worldToCam, sizeof(g_lastWorldToCam));
-            g_lastCameraMoveTick = now;
-        }
 
-        const bool moving = now - g_lastCameraMoveTick < kCameraSettleMs;
-        if (moving != g_cameraMoving.exchange(moving) &&
+    bool IsMarkerSliding(RE::MapMenu* a_menu, std::int32_t a_idx) {
+        const float speed = HoverImageRenderer::MarkerSlideSpeed(
+            a_menu, a_idx, g_previousWorldToCam, g_cameraStepSecs);
+        const auto now = std::chrono::steady_clock::now();
+        if (speed > kSlideScreensPerSec) g_lastSlideTime = now;
+
+        const bool sliding = now - g_lastSlideTime < kSlideSettle;
+        if (sliding != g_markerSliding.exchange(sliding) &&
             Settings::GetSingleton()->cursorVerboseLog) {
-            logger::info("MarkerHoverHook: map camera {}", moving ? "moving, hover off" : "settled, hover on");
+            logger::info("MarkerHoverHook: marker {} | idx={} speed={:.3f}",
+                         sliding ? "sliding, new hover off" : "settled, hover on", a_idx, speed);
         }
+        return sliding;
     }
 
     constexpr float                     kSweepScreensPerSec = 1.2f;
@@ -134,6 +138,12 @@ namespace {
         }
     }
 
+    bool AllowsHover(RE::MapMenu* a_menu, std::int32_t a_idx) {
+        const bool sliding = IsMarkerSliding(a_menu, a_idx);
+        return sliding || g_cursorSweeping.load() ? HoverImageRenderer::KeepsHover(a_menu, a_idx)
+                                                  : HoverImageRenderer::IsWithinHoverRange(a_menu, a_idx);
+    }
+
     void HookedFxDelegateInvoke(void* a_movie, const char* a_methodName,
                                 void* a_args, std::uint64_t a_reserved) {
         if (MapCompat::MapFeaturesOff()) {
@@ -144,7 +154,7 @@ namespace {
 
         if (isOurMethod && a_args) {
             bool suppress = CtrlHeld() || MapLookRemapHook::IsTilting()
-                               || g_cameraMoving.load() || g_cursorSweeping.load()
+                               || ((g_cursorSweeping.load() || g_markerSliding.load()) && !g_hoverPassMenu)
                                || InputHook::IsTextInputActive()
                                || MapMarkerRenderer::GetSingleton()->IsNoteDialogOpen()
                                || MapMarkerRenderer::GetSingleton()->IsCustomPinHovered()
@@ -159,7 +169,7 @@ namespace {
                 std::uint32_t count = getValues(a_args, &values);
 
                 if (!suppress && values && count > 0 && (values[count - 1].type & 0xFF) == 3) {
-                    suppress = !HoverImageRenderer::IsWithinHoverRange(
+                    suppress = !AllowsHover(
                         g_hoverPassMenu, static_cast<std::int32_t>(values[count - 1].numberValue));
                 }
 
@@ -277,6 +287,36 @@ namespace {
         *hovered = -1;
     }
 
+    const char* HoverBlockReason() {
+        if (CtrlHeld()) return "ctrl held";
+        if (MapLookRemapHook::IsTilting()) return "tilting";
+        if (MapMarkerRenderer::GetSingleton()->CursorOverPanel()) return "over panel";
+        if (InputHook::IsTextInputActive()) return "text input";
+        if (MapMarkerRenderer::GetSingleton()->IsNoteDialogOpen()) return "note dialog";
+        if (MapMarkerRenderer::GetSingleton()->IsCustomPinHovered()) return "custom pin";
+        if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) return "mouse captured";
+        if (g_cursorSweeping.load()) return "cursor sweeping";
+        if (g_markerSliding.load()) return "marker sliding";
+        return "out of range or destination flag";
+    }
+
+    void LogHoverOutcome(std::int32_t a_picked, std::int32_t a_kept) {
+        const char* outcome = "no marker picked by the game";
+        if (a_picked >= 0) {
+            if (a_kept < 0) outcome = HoverBlockReason();
+            else outcome = HoverImageRenderer::GetHoveredFormID() ? "shown" : "no card, filtered or not ready";
+        }
+        static std::int32_t s_lastPicked  = -2;
+        static const char*  s_lastOutcome = nullptr;
+        if (a_picked == s_lastPicked && outcome == s_lastOutcome) return;
+        s_lastPicked  = a_picked;
+        s_lastOutcome = outcome;
+        const auto* cursor = RE::MenuCursor::GetSingleton();
+        logger::info("HoverOutcome: idx={} form={:08X} {} | cursor={:.0f},{:.0f}", a_picked,
+                     HoverImageRenderer::GetHoveredFormID(), outcome,
+                     cursor ? cursor->cursorPosX : -1.0f, cursor ? cursor->cursorPosY : -1.0f);
+    }
+
     void HookedUpdateHoveredMarker(RE::MapMenu* a_menu) {
         if (MapCompat::MapFeaturesOff()) {
             reinterpret_cast<UpdateHoveredMarkerFn>(g_trampolineAddr)(a_menu);
@@ -285,7 +325,7 @@ namespace {
             }
             return;
         }
-        if (a_menu) UpdateCameraMotion(a_menu);
+        if (a_menu) SampleCamera(a_menu);
         UpdateCursorSweep();
         // Menu just closed: seed the hovered slot so vanilla sends a fresh
         // SetSelectedMarker and the held zoom cannot stick.
@@ -300,8 +340,10 @@ namespace {
         reinterpret_cast<UpdateHoveredMarkerFn>(g_trampolineAddr)(a_menu);
         g_hoverPassMenu = nullptr;
         if (!a_menu) return;
+        const auto* hoveredSlot = reinterpret_cast<const std::int32_t*>(
+            reinterpret_cast<std::uintptr_t>(a_menu) + kHoveredMarkerOffset);
+        const std::int32_t pickedIdx = *hoveredSlot;
         if (CtrlHeld() || MapLookRemapHook::IsTilting()
-                       || g_cameraMoving.load() || g_cursorSweeping.load()
                        || MapMarkerRenderer::GetSingleton()->CursorOverPanel()
                        || InputHook::IsTextInputActive()
                        || MapMarkerRenderer::GetSingleton()->IsNoteDialogOpen()
@@ -309,8 +351,9 @@ namespace {
                        || (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse)) {
             auto base = reinterpret_cast<std::uintptr_t>(a_menu);
             *reinterpret_cast<std::int32_t*>(base + kHoveredMarkerOffset) = -1;
+            HoverImageRenderer::DropHeldHover();
         } else if (auto base = reinterpret_cast<std::uintptr_t>(a_menu);
-                   !HoverImageRenderer::IsWithinHoverRange(
+                   !AllowsHover(
                        a_menu, *reinterpret_cast<std::int32_t*>(base + kHoveredMarkerOffset))) {
             *reinterpret_cast<std::int32_t*>(base + kHoveredMarkerOffset) = -1;
         }
@@ -319,6 +362,7 @@ namespace {
             UnpinVanillaDestinationFlag(a_menu);
         }
         HoverImageRenderer::SampleCardState(a_menu);
+        if (Settings::GetSingleton()->cursorVerboseLog) LogHoverOutcome(pickedIdx, *hoveredSlot);
     }
 }
 

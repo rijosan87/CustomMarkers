@@ -14,6 +14,7 @@
 #include "MarkerManager.h"
 #include "PlaceMarkerHook.h"
 #include "DestinationMirror.h"
+#include "DungeonDanger.h"
 #include "MarkerClickHook.h"
 #include "LocalMapClickHook.h"
 #include "MapHoverHook.h"
@@ -30,6 +31,7 @@
 #include "TCCItemStatus.h"
 #include "PNGIIBridge.h"
 #include "RimMarkerSource.h"
+#include "MarkerSnapshots.h"
 #include "InputHook.h"
 // #include "LocalMapHudSpike.h"
 #include "Settings.h"
@@ -295,6 +297,7 @@ public:
             if (a_event->opening) {
                 g_mapMenuOpen = true;
                 LocalMapRenderer::OnMapOpened();
+                DungeonDanger::OnMapOpened();
                 ResetCursorPersistenceStats();
                 logger::debug("MapMenu opened - waiting for CursorMenu to hide it");
                 ImGuiRenderer::LogInputEnvironment("map_open");
@@ -360,6 +363,7 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
         ui->AddEventSink(&g_menuHandler);
     // TESDataHandler is populated by now, so LookupModByName works.
     HoverImageRenderer::Init();
+    MarkerSnapshots::Init();
     LootBeamBlacklist::Load();
     TCCItemStatus::Init();
     PNGIIBridge::Init();
@@ -378,6 +382,7 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
     PNGIIBridge::RequestFill();
     PNGIIBridge::ClearDoorCache();
     RimMarkerSource::Invalidate();
+    MarkerSnapshots::OnGameLoaded();
 
     if (auto input = RE::BSInputDeviceManager::GetSingleton()) {
       input->AddEventSink(&g_inputHandler);
@@ -398,6 +403,7 @@ void SKSEMessageListener(SKSE::MessagingInterface::Message *a_msg) {
     PNGIIBridge::RequestFill();
     PNGIIBridge::ClearDoorCache();
     RimMarkerSource::Invalidate();
+    MarkerSnapshots::OnGameLoaded();
     QuestTracker::GetSingleton()->Reset();
     QuestTracker::GetSingleton()->ResetRadar();
     EntityMarkerSource::ClearDiscovered();
@@ -538,7 +544,7 @@ extern "C" DLLEXPORT bool SKSEPlugin_Load(const SKSE::LoadInterface *skse) {
   SKSE::Init(skse, {
       .log = false,
       .trampoline = true,
-      .trampolineSize = 14 * 7
+      .trampolineSize = 14 * 8
   });
 
   // Setup logging
@@ -608,6 +614,7 @@ extern "C" DLLEXPORT bool SKSEPlugin_Load(const SKSE::LoadInterface *skse) {
   MapLookRemapHook::Install();
   CompassHook::Install();
   HUDMarkerHook::Install();
+  MarkerSnapshots::InstallCaptureHook();
   InputHook::Install();
   LocalMapRenderer::GetSingleton()->Install();
 

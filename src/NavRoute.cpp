@@ -308,8 +308,24 @@ namespace {
         return best;
     }
 
+    struct Arrival {
+        float radius = 0.0f;
+        float rise = 0.0f;
+    };
+
     std::vector<std::int32_t> FindTriangles(const Graph& a_graph, std::int32_t a_start, std::int32_t a_goal,
-                                            const RE::NiPoint3& a_goalPos, int& a_expanded, bool& a_partial) {
+                                            const RE::NiPoint3& a_goalPos, int& a_expanded, bool& a_partial,
+                                            Arrival a_arrival = {}) {
+        const auto estimate = [&](std::int32_t a_tri) {
+            return std::max(0.0f, a_graph.tris[a_tri].centroid.GetDistance(a_goalPos) - a_arrival.radius);
+        };
+        const auto arrived = [&](std::int32_t a_tri) {
+            if (a_tri == a_goal) return true;
+            if (a_arrival.radius <= 0.0f) return false;
+            const auto& at = a_graph.tris[a_tri].centroid;
+            return DistXY(at, a_goalPos) <= a_arrival.radius &&
+                   std::fabs(at.z - a_graph.tris[a_goal].centroid.z) <= a_arrival.rise;
+        };
         const auto count = a_graph.tris.size();
         const bool avoidSwimming = Settings::GetSingleton()->navRouteAvoidSwimming;
         std::vector<float> cost(count, std::numeric_limits<float>::max());
@@ -319,8 +335,9 @@ namespace {
         std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
 
         cost[a_start] = 0.0f;
-        open.push({ a_graph.tris[a_start].centroid.GetDistance(a_goalPos), a_start });
+        open.push({ estimate(a_start), a_start });
         bool reached = false;
+        std::int32_t end = a_goal;
         std::int32_t closest = a_start;
         float closestDist = a_graph.tris[a_start].centroid.GetDistance(a_goalPos);
         while (!open.empty()) {
@@ -333,8 +350,9 @@ namespace {
                 closestDist = d;
                 closest = current;
             }
-            if (current == a_goal) {
+            if (arrived(current)) {
                 reached = true;
+                end = current;
                 break;
             }
             const auto& tri = a_graph.tris[current];
@@ -346,11 +364,10 @@ namespace {
                 if (step < cost[next]) {
                     cost[next] = step;
                     parent[next] = current;
-                    open.push({ step + a_graph.tris[next].centroid.GetDistance(a_goalPos), next });
+                    open.push({ step + estimate(next), next });
                 }
             }
         }
-        auto end = a_goal;
         if (!reached) {
             if (closest == a_start) return {};
             a_partial = true;
@@ -701,6 +718,41 @@ namespace {
         return PullTight(lefts, rights);
     }
 
+    float PathLength(const std::vector<RE::NiPoint3>& a_points) {
+        float length = 0.0f;
+        for (std::size_t i = 1; i < a_points.size(); ++i) length += a_points[i - 1].GetDistance(a_points[i]);
+        return length;
+    }
+
+    void NearArrival(const Graph& a_graph, std::int32_t a_start, std::int32_t a_goal, const RE::NiPoint3& a_first,
+                     const RE::NiPoint3& a_to, bool a_log, NavRoute::Route& a_route, std::vector<std::int32_t>& a_chain,
+                     bool& a_partial, int& a_missingPortals, int& a_expanded) {
+        constexpr Arrival kNearGoal{ 700.0f, 200.0f };
+        constexpr float kDetourRatio = 1.5f;
+
+        bool nearPartial = false;
+        auto nearChain = FindTriangles(a_graph, a_start, a_goal, a_to, a_expanded, nearPartial, kNearGoal);
+        if (nearChain.empty() || nearPartial || nearChain.back() == a_goal) return;
+
+        int nearMissing = 0;
+        const auto nearEnd = a_graph.tris[nearChain.back()].centroid;
+        auto nearPoints = PathThrough(a_graph, nearChain, a_first, nearEnd, nearMissing);
+        const float fullLength = PathLength(a_route.points);
+        const float nearLength = PathLength(nearPoints) + nearEnd.GetDistance(a_to);
+        const bool useNear = fullLength > nearLength * kDetourRatio;
+        if (a_log) {
+            logger::info("[NavRoute] near arrival full={:.0f} near={:.0f} endTri={} used={}", fullLength, nearLength,
+                         nearChain.back(), useNear);
+        }
+        if (!useNear) return;
+
+        a_route.points = std::move(nearPoints);
+        a_route.partial = true;
+        a_chain = std::move(nearChain);
+        a_partial = true;
+        a_missingPortals = nearMissing;
+    }
+
     void RunSearch(std::shared_ptr<const Graph> a_graph, std::shared_ptr<const WorldMap> a_world,
                    std::shared_ptr<const WorldMap> a_outsideMap, RE::NiPoint3 a_from, RE::NiPoint3 a_to, RE::NiPoint3 a_final,
                    Exit a_exit, RE::NiPoint3 a_outsideTo, bool a_log) {
@@ -804,6 +856,11 @@ namespace {
                 route.beyond = std::move(plan.beyond);
                 route.partial = partial;
             }
+
+            const bool aimedAtDoor = a_exit.valid || a_final.GetDistance(a_to) > 1.0f;
+            if (!route.points.empty() && !partial && route.beyond.empty() && route.lead.empty() && !aimedAtDoor) {
+                NearArrival(*a_graph, start, goal, first, a_to, a_log, route, chain, partial, missingPortals, expanded);
+            }
         }
 
         const bool viaGate = a_final.GetDistance(a_to) > 1.0f;
@@ -831,10 +888,13 @@ namespace {
         }
         if (a_log) {
             const auto swimTris = std::ranges::count_if(chain, [&a_graph](std::int32_t t) { return a_graph->tris[t].water; });
-            logger::info("[NavRoute] route space={:08X} found={} partial={} startTri={} goalTri={} snapped={}/{} chainTris={} "
+            const RE::NiPoint3 goalAt = goal != kNoTriangle ? a_graph->tris[goal].centroid : RE::NiPoint3{};
+            logger::info("[NavRoute] route space={:08X} found={} partial={} startTri={} goalTri={} snapped={}/{} "
+                         "goalAt=({:.0f},{:.0f},{:.0f}) target=({:.0f},{:.0f},{:.0f}) chainTris={} "
                          "swimTris={} avoidSwimming={} expanded={} points={} beyond={} length={:.0f} straight={:.0f} "
                          "missingPortals={} viaGate={} ms={:.3f}",
-                         route.spaceID, !route.points.empty(), partial, start, goal, startSnapped, endSnapped, chain.size(),
+                         route.spaceID, !route.points.empty(), partial, start, goal, startSnapped, endSnapped,
+                         goalAt.x, goalAt.y, goalAt.z, a_to.x, a_to.y, a_to.z, chain.size(),
                          swimTris, Settings::GetSingleton()->navRouteAvoidSwimming, expanded, route.points.size(), route.beyond.size(), length, a_from.GetDistance(a_to), missingPortals,
                          viaGate, ms);
         }

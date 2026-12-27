@@ -48,6 +48,8 @@ public:
         GetSingleton()->_controllerQuickMarkRequested.store(true);
     }
     static void RequestInspectZoom(int a_steps) { GetSingleton()->_inspectZoomSteps.fetch_add(a_steps); }
+    static void RequestInspectRoute() { GetSingleton()->_inspectRouteRequested.store(true); }
+    static void RequestInspectCategory(int a_step) { GetSingleton()->_inspectCategoryStep.store(a_step); }
     static bool IsGlanceVisible() { return GetSingleton()->_glanceVisible.load(); }
     static void ToggleGlanceVisible() {
         auto* inst = GetSingleton();
@@ -64,6 +66,8 @@ public:
     // Inspect overlay framing. Cover = fit the whole cell to the overlay aspect
     // (crop the long axis). Radar = fixed-range crop centred on the player.
     enum class InspectViewMode { Cover = 0, Radar = 1 };
+
+    enum class InspectView { Default, Containers, Loot, Corpses, Ingredients, People, Count };
 
     struct NavigationFrame {
         bool valid = false;
@@ -152,6 +156,10 @@ private:
     std::atomic<bool> _controllerModeToggleRequested{false};
     std::atomic<bool> _controllerQuickMarkRequested{false};
     std::atomic<int> _inspectZoomSteps{0};
+    std::atomic<bool> _inspectRouteRequested{false};
+    std::atomic<int> _inspectCategoryStep{0};
+    InspectView _inspectView = InspectView::Default;
+    float _inspectViewFade = 1.0f;
     std::atomic<float> _inspectZoomUnits{0.0f};
     float _inspectZoomBase = 0.0f;
     bool SharpFramingActive() const;
@@ -183,6 +191,7 @@ private:
         bool  engaged = false;
         std::string   name;
         std::uint16_t level = 0;
+        bool  isDragon = false;
         float alpha  = 0.0f;                              // 0..1, ramped by the merge fade machine; draw multiplies by it
         float arcBlend = 0.0f;                            // Glance only: 0 = dot, 1 = merged into a threat arc
     };

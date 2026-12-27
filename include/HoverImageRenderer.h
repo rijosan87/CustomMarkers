@@ -3,15 +3,24 @@
 // Renders preview location artwork and screenshots in hover stat cards.
 
 #include <RE/Skyrim.h>
+#include <imgui.h>
 #include <string>
 
 namespace HoverImageRenderer {
     void Init();
 
+    bool PreloadImages();
+
     void SampleCardState(RE::MapMenu* a_menu);
     bool IsWithinHoverRange(RE::MapMenu* a_menu, std::int32_t a_idx);
 
+    bool KeepsHover(RE::MapMenu* a_menu, std::int32_t a_idx);
+    void DropHeldHover();
+
     void Draw();
+
+    float MarkerSlideSpeed(RE::MapMenu* a_menu, std::int32_t a_idx,
+                           const float (*a_previousWorldToCam)[4], float a_secs);
 
     void OpenContextMenu();
 
@@ -25,6 +34,8 @@ namespace HoverImageRenderer {
     void OpenLocalContextMenu();
 
     RE::FormID GetHoveredFormID();
+
+    RE::FormID GetHoveredHoldID();
 
     bool IsHoveredDiscovered();
 

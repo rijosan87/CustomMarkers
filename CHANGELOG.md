@@ -1,8 +1,30 @@
 # Version 1.4.0
 
+## Features
+
+- **Hold Regions:** Hover a hold on the world map to highlight its area and see its details in a banner. You can also show all holds in colour at once. The banner marks Imperial and Stormcloak holds.
+- **Danger Level:** Hover a dungeon to see its enemy level. Skulls warn when it is above yours.
+- **Custom Fonts:** New Roboto Condensed text and Cinzel headings. To use your own, replace `CustomMarkers_en.ttf` for text and `CustomMarkers_en_display.ttf` for headings.
+- **Mini Radar:** Quest labels are easier to read and you can pick a Classic or Ring Radar Layout.
+- **Gilded Frames:** The Mini Radar, its label and Inspect have a new gold look. Each can be turned off.
+- **Mini Radar:** Set the View Distance separately for indoors and outdoors.
+- **Inspect:** Look at a marker or door to see its name and set a route to it.
+- **Inspect:** Step through containers, loot, corpses, ingredients and people, one category at a time.
+- **Inspect:** The Radar view now turns with the camera. Set Orientation to Fixed North to keep the old view.
+- **Legend:** Choose how the icons look on both map Legends: 3D, Shadow, Glow or Gloss.
+- **Panel Style:** Style the List panel and both Legends together, and choose how they look when collapsed. The Gilded background matches the full stat card.
+- **Hover Card:** The full card has a new look, with its own background, border, text and icon colors. Custom pins use it too.
+- **Settings:** Both settings menus are easier to find your way around, with new Map Hover options.
+- **Marker Pictures:** The full stat card shows a picture of each place you visit, taken in your own game. Bind Take Picture to retake one.
+- **Dear ImGui:** Updated to 1.93.0.
+
 ## Fixes
 
-- **Destination Route:** Routes to doors on raised steps, as in Riften, follow the walkways instead of a long dashed line.
+- **Map Hover:** Hovering markers is much more responsive, and the stat card no longer blinks or stutters on the first hover of a city.
+- **Controller:** The controller now works across all our map panels, Inspect and the settings window. Typing notes still needs a keyboard.
+- **Mini Radar and Inspect:** Dragons stay visible while flying.
+- **Compatibility:** Overlays hide while a Magelight UI or Prisma UI page is open.
+- **Destination Route:** Routes to doors on raised steps, as in Riften, now follow the walkways.
 
 # Version 1.3.9
 

@@ -28,6 +28,7 @@ namespace {
 #include "BeastForm.h"
 #include "MapTheme.h"
 #include "MapDrawHelpers.h"
+#include "PanelStyle.h"
 #include "TextureManager.h"
 #include "HUDMarkerHook.h"
 #include "CompassHook.h"   // WorldMatches() -- shared with the compass
@@ -415,19 +416,17 @@ namespace {
 
     void DrawBannerText(ImDrawList* dl, ImFont* a_font, float a_size, ImVec2 a_pos, const char* a_text,
                         float a_tracking, ImU32 a_color, float a_alpha) {
-        const float r = UIScale::Px(1.5f);
-        const ImVec2 halo[] = { { -r, 0 }, { r, 0 }, { 0, -r }, { 0, r },
-                                { -r * 0.7f, -r * 0.7f }, { r * 0.7f, -r * 0.7f },
-                                { -r * 0.7f, r * 0.7f }, { r * 0.7f, r * 0.7f } };
-        const ImU32 haloCol = FadeCol(IM_COL32(0, 0, 0, 90), a_alpha);
+        const float d = UIScale::Px(1.0f);
+        const ImVec2 shadow[] = { { 0.0f, d }, { d, d * 1.5f } };
+        const ImU32 shadowCol[] = { FadeCol(IM_COL32(0, 0, 0, 150), a_alpha), FadeCol(IM_COL32(0, 0, 0, 70), a_alpha) };
         const ImU32 textCol = FadeCol(a_color, a_alpha);
         float x = a_pos.x;
         for (const char* p = a_text; *p;) {
             unsigned int cp = 0;
             const int len = ImTextCharFromUtf8(&cp, p, nullptr);
             if (len <= 0) break;
-            for (const auto& o : halo) {
-                dl->AddText(a_font, a_size, ImVec2(x + o.x, a_pos.y + o.y), haloCol, p, p + len);
+            for (int s = 0; s < 2; ++s) {
+                dl->AddText(a_font, a_size, ImVec2(x + shadow[s].x, a_pos.y + shadow[s].y), shadowCol[s], p, p + len);
             }
             dl->AddText(a_font, a_size, ImVec2(x, a_pos.y), textCol, p, p + len);
             x += a_font->CalcTextSizeA(a_size, FLT_MAX, 0.0f, p, p + len).x + a_tracking;
@@ -443,6 +442,14 @@ namespace {
         const ImU32 clear = FadeCol(a_color, 0.0f);
         dl->AddRectFilledMultiColor(ImVec2(a_centerX - half, y), ImVec2(a_centerX, y + h), clear, solid, solid, clear);
         dl->AddRectFilledMultiColor(ImVec2(a_centerX, y), ImVec2(a_centerX + half, y + h), solid, clear, clear, solid);
+    }
+
+    void DrawRightFadingRule(ImDrawList* dl, float a_left, float a_y, float a_width, ImU32 a_color, float a_alpha) {
+        const float h = (std::max)(1.0f, std::round(UIScale::Px(1.0f)));
+        const float y = std::round(a_y);
+        const ImU32 solid = FadeCol(a_color, a_alpha * 0.8f);
+        const ImU32 clear = FadeCol(a_color, 0.0f);
+        dl->AddRectFilledMultiColor(ImVec2(a_left, y), ImVec2(a_left + a_width, y + h), solid, clear, clear, solid);
     }
 
     ID3D11ShaderResourceView* DoorDestinationIcon(const EntityMarkerSource::EntityMarker& a_entity,
@@ -701,6 +708,302 @@ namespace {
         return a_text.substr(0, cut) + "...";
     }
 
+    struct InspectTarget {
+        enum class Kind : std::uint8_t { Quest, Door, Pin, Location, Destination, Item };
+        Kind kind;
+        std::uint32_t markerID = 0;
+        bool isDestination = false;
+        ImVec2 screen;
+    };
+
+    struct FollowedQuest {
+        RE::FormID refID = 0;
+        RE::FormID spaceID = 0;
+        float missingSeconds = 0.0f;
+    };
+    FollowedQuest s_followedQuest;
+
+    void FollowQuestDestination(const std::vector<HUDMarkerHook::QuestMarker>& a_quests, RE::FormID a_spaceID) {
+        constexpr float kMissingLimit = 3.0f;
+        constexpr float kMoveStep = 300.0f;
+        if (s_followedQuest.refID == 0) return;
+        auto* markers = MarkerManager::GetSingleton();
+        const auto dest = markers->GetVanillaDestination();
+        if (!dest.active || dest.sourceFormID != s_followedQuest.refID) {
+            s_followedQuest = {};
+            return;
+        }
+        if (a_spaceID != s_followedQuest.spaceID) return;
+
+        const auto it = std::ranges::find(a_quests, s_followedQuest.refID, &HUDMarkerHook::QuestMarker::refID);
+        if (it == a_quests.end()) {
+            s_followedQuest.missingSeconds += (std::min)(ImGui::GetIO().DeltaTime, 0.1f);
+            if (s_followedQuest.missingSeconds < kMissingLimit) return;
+            logger::info("[InspectRoute] quest marker {:08X} is gone, destination cleared", s_followedQuest.refID);
+            markers->RemoveVanillaDestination();
+            s_followedQuest = {};
+            return;
+        }
+        s_followedQuest.missingSeconds = 0.0f;
+        if (it->position.GetDistance(dest.position) < kMoveStep) return;
+        markers->SetVanillaDestination(dest.name, dest.sourceFormID, dest.worldSpaceID, dest.cellID,
+                                       it->position, dest.fromLocalDoor);
+    }
+
+    std::string QuestMarkerName(const std::vector<ActiveQuestRow>& a_rows, RE::FormID a_refID) {
+        std::string misc;
+        for (const auto& row : a_rows) {
+            if (a_refID == 0 || std::ranges::find(row.compassRefIDs, a_refID) == row.compassRefIDs.end()) continue;
+            if (!row.name.empty()) return TruncateUtf8(row.name, 48);
+            if (misc.empty()) misc = TruncateUtf8(row.objectiveText, 48);
+        }
+        return misc;
+    }
+
+    void ToggleInspectRoute(const InspectTarget& a_target, const NearbyCandidate& a_item,
+                            RE::FormID a_worldSpaceID, RE::FormID a_cellID) {
+        using Kind = InspectTarget::Kind;
+        auto* markers = MarkerManager::GetSingleton();
+        logger::info("[InspectRoute] {} '{}' id={:08X} kind={} ws={:08X} cell={:08X} pos=({:.0f}, {:.0f}, {:.0f})",
+                     a_target.isDestination ? "clear" : "set", a_item.name, a_item.id,
+                     static_cast<int>(a_target.kind), a_worldSpaceID, a_cellID,
+                     a_item.position.x, a_item.position.y, a_item.position.z);
+        s_followedQuest = {};
+        if (a_target.isDestination) {
+            markers->ClearDestination();
+            return;
+        }
+        if (a_target.kind == Kind::Pin) {
+            markers->SetDestination(a_target.markerID, true);
+            return;
+        }
+        const bool asLocalDoor = a_target.kind != Kind::Location;
+        if (!markers->SetVanillaDestination(a_item.name, a_item.id, a_worldSpaceID, a_cellID,
+                                            a_item.position, asLocalDoor)) return;
+        if (a_target.kind == Kind::Quest) {
+            s_followedQuest = { a_item.id, a_worldSpaceID ? a_worldSpaceID : a_cellID, 0.0f };
+        }
+    }
+
+    bool s_controllerHints = false;
+
+    std::string InspectKeyLabel(std::int32_t a_key, std::int32_t a_modifier, std::int32_t a_button) {
+        if (s_controllerHints) {
+            return a_button >= 266 ? std::string(InputHandler::DIKToKeyName(a_button)) : std::string();
+        }
+        return a_key >= 1 ? InputHandler::FormatHotkeyWithModifier(a_key, a_modifier) : std::string();
+    }
+
+    std::string InspectZoomHint() {
+        if (!s_controllerHints) {
+            return LocalizationManager::Format("Navigation.ZoomHint", LocalizationManager::Get("Navigation.MouseWheel"));
+        }
+        const auto* settings = Settings::GetSingleton();
+        const auto buttonName = [](std::int32_t a_button) {
+            return a_button >= 266 ? std::string(InputHandler::DIKToKeyName(a_button)) : std::string();
+        };
+        std::string buttons = buttonName(settings->controllerInspectZoomInButton);
+        const std::string zoomOut = buttonName(settings->controllerInspectZoomOutButton);
+        if (!buttons.empty() && !zoomOut.empty()) buttons += " / ";
+        buttons += zoomOut;
+        return buttons.empty() ? std::string() : LocalizationManager::Format("Navigation.ZoomHint", buttons);
+    }
+
+    std::string InspectRouteHint(bool a_isDestination) {
+        const auto* settings = Settings::GetSingleton();
+        const std::string routeKey = InspectKeyLabel(settings->navInspectRouteKey, settings->navInspectRouteModifier,
+                                                     settings->controllerInspectRouteButton);
+        if (routeKey.empty()) return {};
+        return LocalizationManager::Format(a_isDestination ? "Navigation.ClearRouteHint" : "Navigation.RouteHint", routeKey);
+    }
+
+    using InspectView = MinimapRenderer::InspectView;
+
+    std::string InspectViewName(InspectView a_view) {
+        switch (a_view) {
+            case InspectView::Containers:  return LocalizationManager::Get("Navigation.ViewContainers");
+            case InspectView::Loot:        return LocalizationManager::Get("Navigation.ViewLoot");
+            case InspectView::Corpses:     return LocalizationManager::Get("Navigation.ViewCorpses");
+            case InspectView::Ingredients: return LocalizationManager::Get("Navigation.ViewIngredients");
+            case InspectView::People:      return LocalizationManager::Get("Navigation.ViewPeople");
+            default:                       return LocalizationManager::Get("Navigation.ViewDefault");
+        }
+    }
+
+    bool IsInViewCategory(InspectView a_view, EntityMarkerSource::Category a_category) {
+        using Cat = EntityMarkerSource::Category;
+        switch (a_view) {
+            case InspectView::Containers:  return a_category == Cat::Container;
+            case InspectView::Loot:        return a_category == Cat::LooseLoot;
+            case InspectView::Corpses:     return a_category == Cat::Corpse;
+            case InspectView::Ingredients: return a_category == Cat::Ingredient;
+            default:                       return false;
+        }
+    }
+
+    std::string LockText(RE::FormID a_formID) {
+        const auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_formID);
+        if (!ref) return {};
+        switch (ref->GetLockLevel()) {
+            case RE::LOCK_LEVEL::kVeryEasy:    return LocalizationManager::Get("Navigation.DetailLockNovice");
+            case RE::LOCK_LEVEL::kEasy:        return LocalizationManager::Get("Navigation.DetailLockApprentice");
+            case RE::LOCK_LEVEL::kAverage:     return LocalizationManager::Get("Navigation.DetailLockAdept");
+            case RE::LOCK_LEVEL::kHard:        return LocalizationManager::Get("Navigation.DetailLockExpert");
+            case RE::LOCK_LEVEL::kVeryHard:    return LocalizationManager::Get("Navigation.DetailLockMaster");
+            case RE::LOCK_LEVEL::kRequiresKey: return LocalizationManager::Get("Navigation.DetailLockKey");
+            default:                           return {};
+        }
+    }
+
+    std::string InspectItemDetail(const EntityMarkerSource::EntityMarker& a_entity) {
+        using Cat = EntityMarkerSource::Category;
+        using Sub = EntityMarkerSource::SubCategory;
+        if (a_entity.category == Cat::Container || a_entity.category == Cat::Corpse) {
+            if (a_entity.category == Cat::Container) {
+                auto lock = LockText(a_entity.formID);
+                if (!lock.empty()) return lock;
+            }
+            const bool searched = LootBeamRenderer::GetHolderLoot(a_entity.formID) == LootBeamRenderer::HolderLoot::Searched;
+            return LocalizationManager::Get(searched ? "Navigation.DetailSearched" : "Navigation.DetailNotOpened");
+        }
+        switch (a_entity.subCategory) {
+            case Sub::LootWeapon:    return LocalizationManager::Get("Navigation.DetailWeapon");
+            case Sub::LootAmmo:      return LocalizationManager::Get("Navigation.DetailAmmo");
+            case Sub::LootArmor:     return LocalizationManager::Get("Navigation.DetailArmor");
+            case Sub::LootGold:
+            case Sub::LootCoinPurse: return LocalizationManager::Get("Navigation.DetailGold");
+            case Sub::LootKey:       return LocalizationManager::Get("Navigation.DetailKey");
+            case Sub::LootPotion:    return LocalizationManager::Get("Navigation.DetailPotion");
+            case Sub::LootFood:      return LocalizationManager::Get("Navigation.DetailFood");
+            case Sub::LootDrink:     return LocalizationManager::Get("Navigation.DetailDrink");
+            case Sub::LootBook:      return LocalizationManager::Get("Navigation.DetailBook");
+            case Sub::LootSpellTome: return LocalizationManager::Get("Navigation.DetailSpellTome");
+            case Sub::LootSoulGem:   return LocalizationManager::Get("Navigation.DetailSoulGem");
+            case Sub::LootScroll:    return LocalizationManager::Get("Navigation.DetailScroll");
+            case Sub::LootOreVein:   return LocalizationManager::Get("Navigation.DetailOreVein");
+            case Sub::IngrLoose:     return LocalizationManager::Get("Navigation.DetailIngredient");
+            case Sub::IngrPlant:     return LocalizationManager::Get("Navigation.DetailPlant");
+            default:                 return {};
+        }
+    }
+
+    std::string AllegianceText(ActorMarkerSource::ActorMarker::Allegiance a_allegiance) {
+        using Al = ActorMarkerSource::ActorMarker::Allegiance;
+        switch (a_allegiance) {
+            case Al::Ally:    return LocalizationManager::Get("Navigation.DetailAlly");
+            case Al::Hostile: return LocalizationManager::Get("Navigation.DetailHostile");
+            case Al::Animal:  return LocalizationManager::Get("Navigation.DetailWildlife");
+            default:          return LocalizationManager::Get("Navigation.DetailNeutral");
+        }
+    }
+
+    struct InspectViewHint {
+        std::string name;
+        std::string key;
+    };
+
+    float DrawInspectViewHeader(ImDrawList* dl, const std::string& a_title, const InspectViewHint& a_previous,
+                                const InspectViewHint& a_next, float a_centerX, float a_top, float a_alpha) {
+        const auto* settings = Settings::GetSingleton();
+        ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
+        if (!titleFont) titleFont = ImGui::GetFont();
+        ImFont* bodyFont = ImGui::GetFont();
+        const float titleSize = titleFont->LegacySize * UIScale::Font() * settings->titleScale;
+        const float bodySize = bodyFont->LegacySize * UIScale::Font() * settings->bodyScale;
+        const auto titleWidth = [&](const std::string& a_text) {
+            return titleFont->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, a_text.c_str()).x;
+        };
+        const auto bodyWidth = [&](const std::string& a_text) {
+            return bodyFont->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, a_text.c_str()).x;
+        };
+
+        constexpr int kWidestCount = 88;
+        float titleW = titleWidth(a_title);
+        float nameW = 0.0f;
+        for (int i = 0; i < static_cast<int>(InspectView::Count); ++i) {
+            const std::string name = InspectViewName(static_cast<InspectView>(i));
+            titleW = (std::max)(titleW, titleWidth(LocalizationManager::Format("Navigation.ViewCount", name, kWidestCount)));
+            nameW = (std::max)(nameW, bodyWidth(name));
+        }
+        const std::string previousKey = a_previous.key.empty() ? std::string() : "[" + a_previous.key + "]";
+        const std::string nextKey = a_next.key.empty() ? std::string() : "[" + a_next.key + "]";
+        const float keyW = (std::max)(bodyWidth(previousKey), bodyWidth(nextKey));
+        const float keyGap = UIScale::Px(6.0f);
+        const float sideGap = UIScale::Px(18.0f);
+
+        const float pad = UIScale::Px(6.0f);
+        const float bottom = a_top + pad * 2.0f + titleSize;
+        const float titleHalf = titleW * 0.5f;
+        const float solidHalf = titleHalf + sideGap + nameW + keyGap + keyW;
+        const float clearHalf = solidHalf + UIScale::Px(60.0f);
+        const ImU32 solid = FadeCol(IM_COL32(10, 9, 7, 208), a_alpha);
+        const ImU32 clear = FadeCol(IM_COL32(10, 9, 7, 0), a_alpha);
+        dl->AddRectFilledMultiColor(ImVec2(a_centerX - clearHalf, a_top), ImVec2(a_centerX - solidHalf, bottom),
+                                    clear, solid, solid, clear);
+        dl->AddRectFilled(ImVec2(a_centerX - solidHalf, a_top), ImVec2(a_centerX + solidHalf, bottom), solid);
+        dl->AddRectFilledMultiColor(ImVec2(a_centerX + solidHalf, a_top), ImVec2(a_centerX + clearHalf, bottom),
+                                    solid, clear, clear, solid);
+
+        constexpr float kNoTracking = 0.0f;
+        DrawBannerText(dl, titleFont, titleSize, ImVec2(a_centerX - titleWidth(a_title) * 0.5f, a_top + pad),
+                       a_title.c_str(), kNoTracking, MapTheme::kHeaderText, a_alpha);
+        const float sideY = a_top + pad + (titleSize - bodySize) * 0.5f;
+        const auto sideText = [&](float a_x, const std::string& a_text, ImU32 a_color) {
+            DrawBannerText(dl, bodyFont, bodySize, ImVec2(a_x, sideY), a_text.c_str(), kNoTracking, a_color, a_alpha);
+        };
+        if (!a_previous.name.empty()) {
+            const float nameX = a_centerX - titleHalf - sideGap - bodyWidth(a_previous.name);
+            sideText(nameX, a_previous.name, MapTheme::kMutedText);
+            sideText(nameX - keyGap - bodyWidth(previousKey), previousKey, MapTheme::kBodyTextHover);
+        }
+        if (!a_next.name.empty()) {
+            const float nameX = a_centerX + titleHalf + sideGap;
+            sideText(nameX, a_next.name, MapTheme::kMutedText);
+            sideText(nameX + bodyWidth(a_next.name) + keyGap, nextKey, MapTheme::kBodyTextHover);
+        }
+        return bottom;
+    }
+
+    void DrawInspectTarget(ImDrawList* dl, const InspectTarget& a_target, const std::string& a_name,
+                           const std::string& hint, ImVec2 a_min, ImVec2 a_max, float a_alpha) {
+        const auto* settings = Settings::GetSingleton();
+        ImFont* font = ImGui::GetFont();
+        const float titleSize = font->LegacySize * UIScale::Font() * settings->titleScale;
+        const float bodySize = font->LegacySize * UIScale::Font() * settings->bodyScale;
+
+        const auto iconSize = a_target.kind == InspectTarget::Kind::Item
+            ? settings->navInspectEntityIconSize
+            : (std::max)(settings->navInspectPinSize, settings->navInspectDoorIconSize);
+        const float radius = UIScale::Px(iconSize * 0.5f + 5.0f);
+        const float gap = radius + UIScale::Px(8.0f);
+        const float textW = (std::max)(font->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, a_name.c_str()).x,
+                                       font->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, hint.c_str()).x);
+        const float stripW = textW + UIScale::Px(48.0f);
+        const float pad = UIScale::Px(5.0f);
+        const float height = titleSize + bodySize + pad * 2.0f;
+        const bool left = a_target.screen.x + gap + stripW > a_max.x;
+        const float nearX = a_target.screen.x + (left ? -gap : gap);
+        const float farX = nearX + (left ? -stripW : stripW);
+        const float top = std::clamp(a_target.screen.y - height * 0.5f, a_min.y, (std::max)(a_min.y, a_max.y - height));
+
+        const ImU32 solid = FadeCol(IM_COL32(10, 9, 7, 225), a_alpha);
+        const ImU32 clear = FadeCol(IM_COL32(10, 9, 7, 0), a_alpha);
+        dl->AddRectFilledMultiColor(ImVec2((std::min)(nearX, farX), top), ImVec2((std::max)(nearX, farX), top + height),
+                                    left ? clear : solid, left ? solid : clear, left ? solid : clear, left ? clear : solid);
+        dl->AddCircle(a_target.screen, radius, FadeCol(IM_COL32(0, 0, 0, 170), a_alpha), 0, UIScale::Px(4.0f));
+        dl->AddCircle(a_target.screen, radius, FadeCol(MapTheme::kHeaderText, a_alpha), 0, UIScale::Px(2.0f));
+
+        const auto textX = [&](float a_size, const std::string& a_text) {
+            if (!left) return nearX + UIScale::Px(6.0f);
+            return nearX - UIScale::Px(6.0f) - font->CalcTextSizeA(a_size, FLT_MAX, 0.0f, a_text.c_str()).x;
+        };
+        constexpr float kNoTracking = 0.0f;
+        DrawBannerText(dl, font, titleSize, ImVec2(textX(titleSize, a_name), top + pad), a_name.c_str(),
+                       kNoTracking, MapTheme::kBodyTextHover, a_alpha);
+        DrawBannerText(dl, font, bodySize, ImVec2(textX(bodySize, hint), top + pad + titleSize), hint.c_str(),
+                       kNoTracking, MapTheme::kMutedText, a_alpha);
+    }
+
     constexpr RE::FormID kDestinationFocusId = 0xFFFFFFFF;
 
     struct RimFocusAnim {
@@ -727,22 +1030,29 @@ namespace {
         }
     };
 
-    struct RadarLabel {
-        RE::FormID id = 0;
-        std::string name;
-        std::string text;
-        std::string subtitle;
+    struct LabelRow {
+        std::string title;
+        std::string description;
         ID3D11ShaderResourceView* icon = nullptr;
         ImU32 iconTint = IM_COL32(255, 255, 255, 0);
         bool dimmed = false;
+        bool sentence = false;
+        bool moreCount = false;
+    };
+
+    struct RadarLabel {
+        RE::FormID id = 0;
+        std::string name;
+        std::vector<LabelRow> rows;
         float alpha = 0.0f;
 
-        void Update(RE::FormID a_id, const std::string& a_name, std::string a_text, std::string a_subtitle,
-                    ID3D11ShaderResourceView* a_icon, ImU32 a_iconTint, bool a_dimmed, float a_dt) {
+        bool Empty() const { return rows.empty() || rows.front().title.empty(); }
+
+        void Update(RE::FormID a_id, const std::string& a_name, std::vector<LabelRow> a_rows, float a_dt) {
             constexpr float kFadeOutSeconds = 0.12f;
             constexpr float kFadeInSeconds = 0.18f;
             if (a_id != id || a_name != name) {
-                alpha = text.empty() ? 0.0f : alpha - a_dt / kFadeOutSeconds;
+                alpha = Empty() ? 0.0f : alpha - a_dt / kFadeOutSeconds;
                 if (alpha > 0.0f) return;
                 alpha = 0.0f;
                 id = a_id;
@@ -750,13 +1060,259 @@ namespace {
             } else {
                 alpha = (std::min)(1.0f, alpha + a_dt / kFadeInSeconds);
             }
-            text = std::move(a_text);
-            subtitle = std::move(a_subtitle);
-            icon = a_icon;
-            iconTint = a_iconTint;
-            dimmed = a_dimmed;
+            rows = std::move(a_rows);
         }
     };
+
+    struct LabelStackPlace {
+        float centerX;
+        float radarTop;
+        float radarBottom;
+        float maxTitleWidth;
+        ImVec2 display;
+    };
+
+    struct RadarOutline {
+        CardSurface::Shape shape;
+        float rounding = -1.0f;
+
+        const CardSurface::Shape& Keep(ImVec2 a_min, ImVec2 a_max, float a_rounding, float a_scale) {
+            const bool same = rounding == a_rounding && shape.scale == a_scale && shape.min.x == a_min.x &&
+                              shape.min.y == a_min.y && shape.max.x == a_max.x && shape.max.y == a_max.y;
+            if (!same) Build(a_min, a_max, a_rounding, a_scale);
+            return shape;
+        }
+
+    private:
+        void Add(ImVec2 a_point, ImVec2 a_outward) {
+            const float step = shape.points.empty() ? 0.0f
+                : std::hypot(a_point.x - shape.points.back().x, a_point.y - shape.points.back().y) / shape.scale;
+            shape.along.push_back(shape.along.empty() ? 0.0f : shape.along.back() + step);
+            shape.points.push_back(a_point);
+            shape.outward.push_back(a_outward);
+        }
+
+        void Build(ImVec2 a_min, ImVec2 a_max, float a_rounding, float a_scale) {
+            constexpr int kArcSteps = 32;
+            constexpr int kSideSteps = 24;
+            shape = {};
+            shape.min = shape.outlineMin = a_min;
+            shape.max = shape.outlineMax = a_max;
+            shape.scale = a_scale;
+            rounding = a_rounding;
+            const float r = a_rounding;
+            const bool circle = a_max.x - a_min.x - 2.0f * r < 1.0f;
+            const ImVec2 corners[4] = { { a_min.x + r, a_min.y + r }, { a_max.x - r, a_min.y + r },
+                                        { a_max.x - r, a_max.y - r }, { a_min.x + r, a_max.y - r } };
+            const ImVec2 sides[4] = { { 0.0f, -1.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f } };
+            for (int c = 0; c < 4; ++c) {
+                for (int s = 0; s < kArcSteps; ++s) {
+                    const float angle = IM_PI + 0.5f * IM_PI * (static_cast<float>(c) + static_cast<float>(s) / kArcSteps);
+                    const ImVec2 out(std::cos(angle), std::sin(angle));
+                    Add(ImVec2(corners[c].x + out.x * r, corners[c].y + out.y * r), out);
+                }
+                if (circle) continue;
+                const ImVec2 out = sides[c];
+                const ImVec2 from = corners[c], to = corners[(c + 1) % 4];
+                for (int s = 0; s < kSideSteps; ++s) {
+                    const float t = static_cast<float>(s) / kSideSteps;
+                    Add(ImVec2(from.x + (to.x - from.x) * t + out.x * r, from.y + (to.y - from.y) * t + out.y * r), out);
+                }
+            }
+        }
+    };
+
+    void DrawGildedRing(ImDrawList* a_dl, const CardSurface::Shape& a_inner, const CardSurface::Shape& a_outer, ImU32 a_color, float a_alpha) {
+        const ImVec4 user = ImGui::ColorConvertU32ToFloat4(a_color);
+        const float height = (std::max)(1.0f, a_outer.max.y - a_outer.min.y);
+        const auto grain = reinterpret_cast<ImTextureID>(TextureManager::GetIconByName("card_grain"));
+        const std::size_t count = a_outer.points.size();
+        CardSurface::Line inner, outer;
+        inner.Resize(count);
+        outer.Resize(count);
+        inner.points = a_inner.points;
+        outer.points = a_outer.points;
+        const auto paint = [&](const auto& a_colorAt) {
+            for (std::size_t i = 0; i < count; ++i) {
+                inner.colours[i] = ImGui::ColorConvertFloat4ToU32(a_colorAt((inner.points[i].y - a_outer.min.y) / height));
+                outer.colours[i] = ImGui::ColorConvertFloat4ToU32(a_colorAt((outer.points[i].y - a_outer.min.y) / height));
+            }
+        };
+        const auto surface = [&](float a_down) {
+            constexpr float kTopLight = 0.085f;
+            const float light = kTopLight * (1.0f - a_down);
+            return ImVec4((std::min)(1.0f, user.x + light), (std::min)(1.0f, user.y + light * 0.85f), (std::min)(1.0f, user.z + light * 0.6f), user.w);
+        };
+        if (grain) {
+            paint([&](float a_down) { return CardSurface::SplitTone(surface(a_down)).fill; });
+            CardSurface::DrawPlainBand(a_dl, inner, outer, true);
+            paint([&](float a_down) { return CardSurface::SplitTone(surface(a_down)).grain; });
+            a_dl->PushTexture(ImTextureRef(grain));
+            CardSurface::DrawBand(a_dl, inner, outer, true, [&](ImVec2 a_pos) {
+                return ImVec2((a_pos.x - a_outer.min.x) / (std::max)(1.0f, a_outer.max.x - a_outer.min.x), (a_pos.y - a_outer.min.y) / height);
+            });
+            a_dl->PopTexture();
+        } else {
+            paint(surface);
+            CardSurface::DrawPlainBand(a_dl, inner, outer, true);
+        }
+        const ImVec4 gold = ImGui::ColorConvertU32ToFloat4(Settings::GetSingleton()->PanelGoldCol());
+        paint([&](float a_down) {
+            constexpr float kReach = 0.35f;
+            const float away = a_down / kReach;
+            return ImVec4(gold.x * 0.75f, gold.y * 0.60f, gold.z * 0.35f, 0.32f * a_alpha * std::exp(-away * away));
+        });
+        CardSurface::DrawPlainBand(a_dl, inner, outer, true);
+    }
+
+    void DrawRadarLabelCard(ImDrawList* a_dl, ImVec2 a_min, ImVec2 a_max, float a_alpha) {
+        const auto* settings = Settings::GetSingleton();
+        const PanelStyle::Look look{ Settings::PanelBg::Gilded, Settings::CollapsedStyle::Default, settings->BgCol(), settings->PanelGoldCol(), nullptr };
+        PanelStyle::DrawOpenCard(a_dl, look, a_min, a_max, a_alpha, UIScale::Master());
+    }
+
+    void DrawLabelStack(ImDrawList* dl, const std::vector<LabelRow>& a_rows, const LabelStackPlace& a_place,
+                        float a_labelScale, ImU32 a_titleColor, float a_alpha) {
+        ImFont* headingFont = FontManager::GetSingleton()->GetHeadingFont();
+        if (!headingFont) headingFont = ImGui::GetFont();
+        ImFont* bodyFont = FontManager::GetSingleton()->GetBaseFont();
+        if (!bodyFont) bodyFont = ImGui::GetFont();
+
+        constexpr float kMinIconLabelScale = 0.85f;
+        const float iconBase = headingFont->LegacySize * UIScale::Font() * (std::max)(a_labelScale, kMinIconLabelScale);
+        const float bodySize = bodyFont->LegacySize * UIScale::Font() * a_labelScale;
+        const float ruleGap = UIScale::Px(3.0f);
+        const float rowGap = UIScale::Px(8.0f);
+        const bool gilded = Settings::GetSingleton()->navGlanceLabelGilded;
+        const bool singleLine = a_rows.size() == 1 && a_rows.front().description.empty();
+
+        struct Measured {
+            const LabelRow* row;
+            ImFont* font;
+            float titleSize;
+            float tracking;
+            std::string title;
+            float titleW;
+            ImVec2 desc;
+            float textMid;
+            float iconBox;
+            float iconW;
+            float iconOverhang;
+            float height;
+            float gapAbove;
+        };
+        std::vector<Measured> measured;
+        measured.reserve(a_rows.size());
+        float iconColumn = 0.0f;
+        float textW = 0.0f;
+        float totalH = 0.0f;
+        for (const auto& row : a_rows) {
+            Measured m{};
+            m.row = &row;
+            m.font = row.sentence ? bodyFont : headingFont;
+            m.titleSize = row.sentence ? bodySize : headingFont->LegacySize * UIScale::Font() * a_labelScale;
+            m.tracking = row.sentence ? 0.0f : m.titleSize * 0.08f;
+            const auto lines = WrapBannerLines(m.font, m.titleSize, row.title, m.tracking, a_place.maxTitleWidth);
+            m.title = lines.size() > 1 ? lines.front() + "..." : lines.front();
+            m.titleW = TrackedTextWidth(m.font, m.titleSize, m.title.c_str(), m.tracking);
+            if (!row.description.empty()) {
+                m.desc = bodyFont->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, row.description.c_str());
+            }
+            m.textMid = m.titleSize * 0.5f;
+            ImFontBaked* baked = m.font->GetFontBaked(m.titleSize);
+            if (const ImFontGlyph* cap = baked->FindGlyph('H')) {
+                float top = cap->Y0;
+                if (row.sentence) {
+                    if (const ImFontGlyph* smallX = baked->FindGlyph('x')) top = (cap->Y0 + smallX->Y0) * 0.5f;
+                }
+                m.textMid = (top + cap->Y1) * 0.5f * (m.titleSize / baked->Size);
+            }
+            float iconBottom = 0.0f;
+            float halfIcon = 0.0f;
+            if (row.icon) {
+                constexpr float kChestArea = 0.65f;
+                constexpr float kMaxGrow = 1.4f;
+                const auto art = TextureManager::GetArtSize(row.icon);
+                const float area = (std::max)(0.01f, art.width * art.height);
+                m.iconBox = iconBase * std::clamp(std::sqrt(kChestArea / area), 1.0f, kMaxGrow);
+                m.iconW = m.iconBox * art.width;
+                halfIcon = m.iconBox * art.height * 0.5f;
+                m.iconOverhang = (std::max)(0.0f, halfIcon - m.textMid);
+                iconBottom = m.textMid + halfIcon;
+            }
+            const bool ruled = measured.empty();
+            const float underTitle = ruled ? ruleGap * 2.0f + 1.0f : UIScale::Px(1.0f);
+            m.height = m.iconOverhang + (std::max)(m.titleSize + underTitle + m.desc.y, iconBottom);
+            if (gilded && singleLine) {
+                const float half = (std::max)({ m.textMid, m.titleSize - m.textMid, halfIcon });
+                m.iconOverhang = half - m.textMid;
+                m.height = half * 2.0f;
+            }
+            iconColumn = (std::max)(iconColumn, m.iconW);
+            textW = (std::max)({ textW, m.titleW, m.desc.x });
+            m.gapAbove = measured.empty() ? 0.0f : row.moreCount ? rowGap * 0.5f : rowGap;
+            totalH += m.gapAbove + m.height;
+            measured.push_back(std::move(m));
+        }
+
+        const float iconGap = iconColumn > 0.0f ? UIScale::Px(7.0f) : 0.0f;
+        const float totalW = iconColumn + iconGap + textW;
+        const float padX = gilded ? UIScale::Px(14.0f) : 0.0f;
+        const float padY = gilded ? UIScale::Px(10.0f) : 0.0f;
+        const float left = std::floor(std::clamp(a_place.centerX - totalW * 0.5f, padX, (std::max)(padX, a_place.display.x - totalW - padX)));
+        const float textX = std::round(left + iconColumn + iconGap);
+
+        float y = a_place.radarBottom + padY;
+        if (y + totalH + padY > a_place.display.y) y = a_place.radarTop - totalH - padY;
+        if (gilded) {
+            DrawRadarLabelCard(dl, ImVec2(left - padX, std::floor(y - padY)),
+                               ImVec2(std::ceil(left + totalW + padX), std::ceil(y + totalH + padY)), a_alpha);
+        }
+        for (std::size_t i = 0; i < measured.size(); ++i) {
+            const auto& m = measured[i];
+            y += m.gapAbove;
+            const float titleY = y + m.iconOverhang;
+            if (m.row->icon) {
+                const auto rect = MapDraw::SnapIconRect(left + iconColumn * 0.5f, titleY + m.textMid, m.iconBox);
+                MapDraw::DrawPin(dl, (rect.min.x + rect.max.x) * 0.5f, (rect.min.y + rect.max.y) * 0.5f,
+                                 0.0f, 1u, m.row->icon, (rect.max.x - rect.min.x) / 32.0f, m.row->iconTint,
+                                 a_alpha * (m.row->dimmed ? 0.5f : 1.0f), UIScale::Master(),
+                                 /*customPin=*/false);
+            }
+            DrawBannerText(dl, m.font, m.titleSize, ImVec2(textX, std::round(titleY)), m.title.c_str(),
+                           m.tracking, m.row->moreCount ? MapTheme::kBodyText : a_titleColor,
+                           a_alpha * (m.row->moreCount ? 0.75f : 1.0f));
+            float descY = titleY + m.titleSize + UIScale::Px(1.0f);
+            if (i == 0) {
+                const float ruleY = titleY + m.titleSize + ruleGap;
+                if (gilded) {
+                    if (!singleLine) {
+                        CardSurface::DrawBrushRule(dl, textX, left + totalW, ruleY,
+                                                   MapDraw::WithAlpha(Settings::GetSingleton()->PanelGoldCol(), a_alpha), UIScale::Master());
+                    }
+                } else if (singleLine) {
+                    DrawFadingRule(dl, left + totalW * 0.5f, ruleY, totalW + UIScale::Px(40.0f), a_titleColor, a_alpha);
+                } else {
+                    DrawRightFadingRule(dl, textX, ruleY, textW + UIScale::Px(20.0f), a_titleColor, a_alpha);
+                }
+                descY = ruleY + 1.0f + ruleGap;
+            }
+            if (!m.row->description.empty()) {
+                float lineY = descY;
+                std::size_t start = 0;
+                const std::string& text = m.row->description;
+                while (start <= text.size()) {
+                    std::size_t end = text.find('\n', start);
+                    if (end == std::string::npos) end = text.size();
+                    DrawBannerText(dl, bodyFont, bodySize, ImVec2(textX, std::round(lineY)),
+                                   text.substr(start, end - start).c_str(), 0.0f, MapTheme::kBodyText, a_alpha);
+                    lineY += bodySize;
+                    start = end + 1;
+                }
+            }
+            y += m.height;
+        }
+    }
 
     void DrawViewCone(ImDrawList* dl, const MapDraw::RoundedRectBoundary& a_boundary, float a_mapAngle,
                       float a_alpha = 1.0f) {
@@ -1318,8 +1874,10 @@ MinimapRenderer::NavigationFrame MinimapRenderer::BuildFrame() {
         keyboardInspectActive = !ctrlHeld && inspectVk != 0 &&
                                 (GetAsyncKeyState(inspectVk) & 0x8000) != 0;
     }
+    const bool controllerInspectActive = _controllerInspectActive.load();
     f.inspectHeld = !SettingsMenu::IsVisible() && inspectVisibleHere &&
-                    (keyboardInspectActive || _controllerInspectActive.load());
+                    (keyboardInspectActive || controllerInspectActive);
+    if (f.inspectHeld) s_controllerHints = controllerInspectActive;
     return f;
 }
 
@@ -1380,7 +1938,15 @@ void MinimapRenderer::Draw() {
         }
     }
 
+    FollowQuestDestination(frame.questTargets, frame.isExterior ? frame.worldSpaceID : frame.cellID);
+
     const bool inspectEdge = frame.inspectHeld && !_inspectWasHeld;
+    if (inspectEdge) {
+        _inspectRouteRequested.store(false);
+        _inspectCategoryStep.store(0);
+        _inspectView = InspectView::Default;
+        _inspectViewFade = 1.0f;
+    }
     const bool inspectReleased = !frame.inspectHeld && _inspectWasHeld;
     _inspectWasHeld = frame.inspectHeld;
 
@@ -1607,7 +2173,8 @@ void MinimapRenderer::Draw() {
     CollectActorsIfDue(frame);
     MergeActorGhosts();
     }
-    if (frame.isExterior && glanceVisibleHere && Settings::GetSingleton()->navRimMarkersEnabled) {
+
+    if (frame.isExterior && (glanceVisibleHere || frame.inspectHeld) && Settings::GetSingleton()->navRimMarkersEnabled) {
         RimMarkerSource::RequestUpdateIfDue();
     }
 
@@ -1643,6 +2210,7 @@ void MinimapRenderer::MergeActorGhosts() {
             ghost.engaged    = a.engaged;
             ghost.name       = a.name;
             ghost.level      = a.level;
+            ghost.isDragon   = a.isDragon;
             ghost.lastSeen   = now;
             ghost.frozen     = false;
         }
@@ -1655,8 +2223,10 @@ void MinimapRenderer::MergeActorGhosts() {
     auto* st = Settings::GetSingleton();
     const float r = st ? st->navActorProximityUnits : ActorMarkerSource::kActorProximityRadius;
     const float r2 = r * r;
-    const float hostileR = st ? st->navHostileRangeUnits() : ActorMarkerSource::kActorProximityRadius;
+    const float hostileR = ActorMarkerSource::EnemyRange(false);
     const float hostileR2 = hostileR * hostileR;
+    const float dragonR = ActorMarkerSource::EnemyRange(true);
+    const float dragonR2 = dragonR * dragonR;
     for (auto& [formID, ghost] : _actorGhosts) {
         if (ghost.frozen) continue;
         auto* actor = RE::TESForm::LookupByID<RE::Actor>(formID);
@@ -1666,7 +2236,8 @@ void MinimapRenderer::MergeActorGhosts() {
                 const float dx = pos.x - playerPos.x;
                 const float dy = pos.y - playerPos.y;
                 const bool hostile = ghost.allegiance == ActorMarkerSource::ActorMarker::Allegiance::Hostile;
-                if (dx * dx + dy * dy > (hostile ? hostileR2 : r2)) {
+                const float enemyR2 = ghost.isDragon ? dragonR2 : hostileR2;
+                if (dx * dx + dy * dy > (hostile ? enemyR2 : r2)) {
                     ghost.frozen   = true;
                     ghost.lastSeen = now;
                     continue;
@@ -1712,7 +2283,7 @@ void MinimapRenderer::MergeActorGhosts() {
 
 void MinimapRenderer::CollectActorsIfDue(const NavigationFrame& a_frame) {
     auto* navSettings = Settings::GetSingleton();
-    if (!navSettings->navActorAnyVisible()) return;
+    if (!navSettings->navActorAnyVisible() && !a_frame.inspectHeld) return;
 
     const auto now = std::chrono::steady_clock::now();
     if (_lastActorScanAt.time_since_epoch().count() != 0 &&
@@ -1731,7 +2302,7 @@ void MinimapRenderer::CollectActorsIfDue(const NavigationFrame& a_frame) {
 
     if (a_frame.isExterior) {
         _lastActorScan = ActorMarkerSource::Collect(
-            player, std::max(navSettings->navActorProximityUnits, navSettings->navHostileRangeUnits()),
+            player, std::max(navSettings->navActorProximityUnits, ActorMarkerSource::EnemyRange(true)),
             a_frame.playerPos);
     } else if (auto* cell = player->GetParentCell()) {
         _lastActorScan = ActorMarkerSource::Collect(cell, a_frame.playerPos);
@@ -1771,7 +2342,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     auto* settings = Settings::GetSingleton();
     // Live radius, not a fixed constant: driven by the Glance Size slider (navGlanceSize).
     const float kGlanceRadius = UIScale::Px(settings->navGlanceSize * 0.5f);
-    const float glanceScale = kGlanceRadius / settings->navGlanceRangeUnits;
+    const float glanceScale = kGlanceRadius / settings->navGlanceRange(f.isExterior);
 
     const char* cardinalText[4] = {};
     float cardinalFontSize = 0.0f;
@@ -1785,7 +2356,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
         labels[1] = LocalizationManager::Get("Navigation.CardinalE");
         labels[2] = LocalizationManager::Get("Navigation.CardinalS");
         labels[3] = LocalizationManager::Get("Navigation.CardinalW");
-        cardinalFontSize = ImGui::GetFont()->FontSize * UIScale::Font() *
+        cardinalFontSize = ImGui::GetFont()->LegacySize * UIScale::Font() *
             std::clamp(settings->bodyScale, 0.5f, 3.0f);
         for (int i = 0; i < 4; ++i) {
             cardinalText[i] = labels[i].c_str();
@@ -1798,6 +2369,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     // Rim icons sit outside the rim, enemies inside, so they never overlap. Negative extent grows the boundary.
     const float kGlanceRimMarkerInset = -UIScale::Px(static_cast<float>(settings->navGlancePinSize) * 0.5f + 2.0f +
                                                      static_cast<float>(settings->navGlanceRimIconOffset));
+    const float rimMarkerEdge = (std::max)(0.0f, kGlanceRimMarkerInset);
     // 10 px past the icon's outer edge.
     const float rimBandWidth = UIScale::Px(static_cast<float>(settings->navGlancePinSize + 12 +
                                                               settings->navGlanceRimIconOffset));
@@ -1834,7 +2406,22 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     // The engine snapshot contains transparent pixels. Keep the same strong
     // backfill opacity as Inspect so both surfaces composite consistently.
     const ImU32 bgFill = FadeCol(IM_COL32(10, 12, 14, 230), a_alpha);
-    if (showRimBand) {
+    static RadarOutline s_radarEdge;
+    const float edgeOut = showRimBand ? rimBandWidth : 0.0f;
+    const CardSurface::Shape* gildedEdge = nullptr;
+    if (settings->navGlanceGilded) {
+        gildedEdge = &s_radarEdge.Keep(ImVec2(boundary.Min().x - edgeOut, boundary.Min().y - edgeOut),
+                                       ImVec2(boundary.Max().x + edgeOut, boundary.Max().y + edgeOut),
+                                       square ? boundary.rounding : halfSize + edgeOut, UIScale::Master());
+        if (settings->bgShadow) CardSurface::DrawSoftShadow(dl, *gildedEdge, a_alpha);
+    }
+    if (showRimBand && gildedEdge) {
+        static RadarOutline s_ringInside;
+        const ImU32 ringCol = FadeCol(IM_COL32(settings->navGlanceRimBandR, settings->navGlanceRimBandG,
+                                               settings->navGlanceRimBandB, settings->navGlanceRimBandA), a_alpha);
+        DrawGildedRing(dl, s_ringInside.Keep(boundary.Min(), boundary.Max(), boundary.rounding, UIScale::Master()),
+                       *gildedEdge, ringCol, a_alpha);
+    } else if (showRimBand) {
         // A stroke, since a fill would show through the disc's transparent pixels.
         const ImU32 bandCol = FadeCol(IM_COL32(settings->navGlanceRimBandR, settings->navGlanceRimBandG,
                                                settings->navGlanceRimBandB, settings->navGlanceRimBandA), a_alpha);
@@ -1872,7 +2459,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                 const int j = (i + 1) % kPts;
                 dl->PrimQuadUV(outerPts[i], outerPts[j], innerPts[j], innerPts[i], uv, uv, uv, uv, bandCol);
             }
-            dl->AddRect(outerMin, outerMax, bandEdge, r, 0, edgeW);
+            dl->AddRect(outerMin, outerMax, bandEdge, r, edgeW);
         } else {
             dl->AddCircle(center, halfSize + midOffset, bandCol, 96, rimBandWidth);
             dl->AddCircle(center, halfSize + rimBandWidth, bandEdge, 96, edgeW);
@@ -1899,7 +2486,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             : (!snap.isExterior && snap.cellID == f.cellID);
         if (snap.valid) backdropResult = !snap.srv ? "missing SRV" : !snapSameSpace ? "wrong space" : "projection failed";
         if (snap.valid && snap.srv && snapSameSpace) {
-            const float glanceWorldRadius = settings->navGlanceRangeUnits;
+            const float glanceWorldRadius = settings->navGlanceRange(f.isExterior);
 
             // UV center = player world pos projected into the snapshot's 0..1 UV box.
             ImVec2 uvCenter;
@@ -2007,10 +2594,10 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                                                          settings->navGlanceBorderB, settings->navGlanceBorderA),
                                                 MapTheme::kCombatBorder, redT);
         const float rimW = UIScale::Px(1.5f + 1.0f * combatT * pulse);
-        // With the rim background on, this line only shows in combat.
-        const float rimAlpha = showRimBand ? a_alpha * combatT : a_alpha;
+        if (gildedEdge) CardSurface::DrawGildedEdge(dl, *gildedEdge, FadeCol(settings->PanelGoldCol(), a_alpha));
+        const float rimAlpha = showRimBand || gildedEdge ? a_alpha * combatT : a_alpha;
         if (square) {
-            dl->AddRect(boundary.Min(), boundary.Max(), FadeCol(rimCol, rimAlpha), boundary.rounding, 0, rimW);
+            dl->AddRect(boundary.Min(), boundary.Max(), FadeCol(rimCol, rimAlpha), boundary.rounding, rimW);
         } else {
             dl->AddCircle(center, halfSize, FadeCol(rimCol, rimAlpha), 64, rimW);
         }
@@ -2214,12 +2801,24 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
         NavPerf::Count("glanceEntityIcons", static_cast<int>(iconsUsed.size()));
     }
     perfLaps.Mark("entities");
+    struct RimEnemy {
+        RE::FormID id;
+        RE::NiPoint3 position;
+        ImVec2 at;
+        ImU32 color;
+    };
+    std::vector<RimEnemy> rimEnemies;
+    std::vector<ThreatArc> rimEnemyArcs;
+    const float rimEnemyRadius = UIScale::Px(static_cast<float>(settings->navGlanceActorDotSize));
+    const float rimEnemyExtent = rimEnemyRadius + UIScale::Px(1.5f - static_cast<float>(settings->navGlanceHostileTrackOffset));
+    const bool enemiesShareTrack = std::abs(rimEnemyExtent - kGlanceRimMarkerInset) <
+        rimEnemyRadius + UIScale::Px(static_cast<float>(settings->navGlancePinSize) * 0.5f);
 
     if (Settings::GetSingleton()->navActorAnyVisible()) {
         auto* s = Settings::GetSingleton();
         const float actorDotRadius = UIScale::Px(static_cast<float>(s->navGlanceActorDotSize));
         const float actorExtent = actorDotRadius + UIScale::Px(1.5f);
-        const float hostileExtent = actorExtent - UIScale::Px(static_cast<float>(s->navGlanceHostileTrackOffset));
+        const float hostileExtent = rimEnemyExtent;
         using Al = ActorMarkerSource::ActorMarker::Allegiance;
 
         // Threat arcs: a crowded off-radar group becomes one arc, smaller groups stay dots.
@@ -2251,7 +2850,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             if (square) {
                 const float ringRound = (std::max)(0.0f, boundary.rounding - hostileExtent);
                 dl->AddRect(ImVec2(center.x - ringHalf, center.y - ringHalf), ImVec2(center.x + ringHalf, center.y + ringHalf),
-                            ringCol, ringRound, 0, UIScale::Px(1.0f));
+                            ringCol, ringRound, UIScale::Px(1.0f));
             } else {
                 dl->AddCircle(center, ringHalf, ringCol, 64, UIScale::Px(1.0f));
             }
@@ -2269,11 +2868,13 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             ImVec2 rp = WorldToGlance(ghost.position, f.playerPos, glanceScale, glanceRotation);
             const ImVec2 projected(center.x + rp.x, center.y + rp.y);
             ImVec2 g = projected;
+            bool onTrack = false;
             const float extent = Al::Hostile == ghost.allegiance ? hostileExtent : actorExtent;
             if (!boundary.Contains(projected, extent)) {
                 // Enemies hold the inner track until Enemy Range fades them; same extent as the test.
                 if (Al::Hostile != ghost.allegiance || !s->navActorHostilesOnRim) continue;
                 g = boundary.ClampFromCenter(projected, extent);
+                onTrack = true;
             }
             const float dotAlpha = a_alpha * ghost.alpha * (1.0f - ghost.arcBlend);
             if (dotAlpha <= 0.0f) continue;
@@ -2282,11 +2883,19 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                              : Al::Hostile == ghost.allegiance ? (ghost.engaged ? MapTheme::kActorHostile : MapTheme::kActorHostileIdle)
                              : Al::Animal == ghost.allegiance ? MapTheme::kActorAnimal
                              : MapTheme::kActorNeutral;
+            if (onTrack && enemiesShareTrack) {
+                rimEnemies.push_back({ formID, ghost.position, g, FadeCol(col, dotAlpha) });
+                continue;
+            }
             // ghost.alpha carries fade-in AND fade-out (merge fade machine).
             MapDraw::DrawDotFx(dl, g, actorDotRadius, FadeCol(col, dotAlpha));
         }
-        DrawThreatArcs(dl, boundary, threatArcs, settings->navGlanceRangeUnits, s->navHostileRangeUnits(),
+        if (enemiesShareTrack) {
+            rimEnemyArcs = std::move(threatArcs);
+        } else {
+            DrawThreatArcs(dl, boundary, threatArcs, settings->navGlanceRange(f.isExterior), s->navHostileRangeUnits(),
                        hostileExtent, a_alpha);
+        }
     }
 
     perfLaps.Mark("actors");
@@ -2304,7 +2913,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             if (!questSrvFor(quest.isDoor)) continue;
             const ImVec2 rp = WorldToGlance(quest.position, f.playerPos, glanceScale, glanceRotation);
             const ImVec2 projected(center.x + rp.x, center.y + rp.y);
-            const bool inView = boundary.Contains(projected);
+            const bool inView = boundary.Contains(projected, rimMarkerEdge);
             const ImVec2 drawPos = inView
                 ? projected
                 : boundary.ClampFromCenter(projected, kGlanceRimMarkerInset);
@@ -2327,10 +2936,12 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     std::string labelName = f.locationName;
     std::string labelText = f.locationName;
     std::string labelSubtitle;
+    std::vector<LabelRow> labelMoreRows;
     std::string focusDistance;
     ID3D11ShaderResourceView* labelIcon = nullptr;
     ImU32 labelIconTint = IM_COL32(255, 255, 255, 0);
     bool labelDimmed = false;
+    bool labelIsObjective = false;
 
     const auto rim = (f.isExterior && settings->navRimMarkersEnabled) ? RimMarkerSource::Get() : nullptr;
     const bool rimValid = rim && rim->worldSpaceID == f.worldSpaceID;
@@ -2339,6 +2950,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
 
     RimMarkerSource::Entry destination;
     std::vector<RimMarkerSource::Entry> questEntries;
+    std::vector<std::vector<LabelRow>> questMoreRows;
     std::vector<RimMarkerSource::Entry> doorEntries;
     std::vector<const EntityMarkerSource::EntityMarker*> doorMarkers;
     std::vector<const RimMarkerSource::Entry*> priorityEntries;
@@ -2349,19 +2961,15 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             QuestTracker::GetSingleton()->RequestRadarRefresh();
             radarRows = QuestTracker::GetSingleton()->GetRadarRows();
         }
-        const auto matchRows = [&](RE::FormID a_refID, const ActiveQuestRow*& a_first) {
-            int matches = 0;
-            a_first = nullptr;
+        const auto matchRows = [&](RE::FormID a_refID) {
+            std::vector<const ActiveQuestRow*> matches;
             if (!radarRows || a_refID == 0) return matches;
-            std::vector<RE::FormID> counted;
             for (const auto& row : *radarRows) {
                 if (std::ranges::find(row.compassRefIDs, a_refID) == row.compassRefIDs.end()) continue;
-                if (!a_first) a_first = &row;
-                if (!row.isMiscellaneous) {
-                    if (std::ranges::find(counted, row.questID) != counted.end()) continue;
-                    counted.push_back(row.questID);
-                }
-                ++matches;
+                const bool listed = !row.isMiscellaneous && std::ranges::any_of(matches, [&](const ActiveQuestRow* m) {
+                    return !m->isMiscellaneous && m->questID == row.questID;
+                });
+                if (!listed) matches.push_back(&row);
             }
             return matches;
         };
@@ -2391,12 +2999,12 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             static std::unordered_map<RE::FormID, int> lastMatches;
             if (lastMatches.size() > 256) lastMatches.clear();
             for (const auto& marker : f.questTargets) {
-                const ActiveQuestRow* first = nullptr;
-                const int matches = matchRows(marker.refID, first);
+                const auto rows = matchRows(marker.refID);
+                const int matches = static_cast<int>(rows.size());
                 const auto it = lastMatches.find(marker.refID);
                 if (it == lastMatches.end() || it->second != matches) {
                     lastMatches[marker.refID] = matches;
-                    std::string objectives = first ? objectiveLines(marker.refID, first->questID) : std::string();
+                    std::string objectives = rows.empty() ? std::string() : objectiveLines(marker.refID, rows.front()->questID);
                     std::ranges::replace(objectives, '\n', '|');
                     logger::info("[QuestLabel] marker ref={:08X} door={} matches={} objectives=\"{}\"",
                                  marker.refID, marker.isDoor, matches, objectives);
@@ -2419,20 +3027,38 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
         if (radarRows) {
             questEntries.reserve(questCandidates.size());
             for (const auto& c : questCandidates) {
-                const ActiveQuestRow* first = nullptr;
-                const int matches = matchRows(c.marker->refID, first);
-                if (!first) continue;
-                std::string text = TruncateUtf8(first->name.empty() ? first->objectiveText : first->name, 48);
-                if (text.empty()) continue;
-                if (matches > 1) text += std::format(" +{}", matches - 1);
+                std::vector<LabelRow> rows;
+                for (const auto* match : matchRows(c.marker->refID)) {
+                    LabelRow row;
+                    row.sentence = match->name.empty();
+                    row.title = TruncateUtf8(row.sentence ? match->objectiveText : match->name, 48);
+                    if (row.title.empty()) continue;
+                    if (!row.sentence) row.description = objectiveLines(c.marker->refID, match->questID);
+                    row.icon = questSrvFor(c.marker->isDoor);
+                    rows.push_back(std::move(row));
+                }
+                if (rows.empty()) continue;
+                constexpr std::size_t kMaxQuestRows = 2;
+                if (rows.size() > kMaxQuestRows) {
+                    const std::size_t hidden = rows.size() - kMaxQuestRows;
+                    rows.resize(kMaxQuestRows);
+                    LabelRow more;
+                    more.title = LocalizationManager::Format("StatCard.More", hidden);
+                    more.sentence = true;
+                    more.moreCount = true;
+                    rows.push_back(std::move(more));
+                }
                 RimMarkerSource::Entry e;
                 e.position = c.marker->position;
                 e.formID = c.marker->refID;
-                e.name = std::move(text);
-                if (!first->name.empty()) e.subtitle = objectiveLines(c.marker->refID, first->questID);
+                e.name = rows.front().title;
+                e.subtitle = rows.front().description;
                 e.priority = true;
                 e.questIcon = c.marker->isDoor ? 2 : 1;
+                e.sentence = rows.front().sentence;
                 questEntries.push_back(std::move(e));
+                rows.erase(rows.begin());
+                questMoreRows.push_back(std::move(rows));
             }
         }
         if (hasDestination) priorityEntries.push_back(&destination);
@@ -2475,7 +3101,14 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             labelIconTint = IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
         }
         labelDimmed = look->dimmed;
+        labelIsObjective = look->sentence;
         labelSubtitle = look->subtitle;
+        const auto questIt = std::ranges::find_if(questEntries, [&](const auto& q) { return &q == look; });
+        if (questIt != questEntries.end()) {
+            const auto index = static_cast<std::size_t>(questIt - questEntries.begin());
+            labelMoreRows = questMoreRows[index];
+            if (!labelIcon) for (auto& row : labelMoreRows) row.icon = nullptr;
+        }
         constexpr float kMinDistanceUnits = 350.0f;
         const float dist = std::hypot(look->position.x - f.playerPos.x, look->position.y - f.playerPos.y);
         if (settings->navGlanceLabelShowDistance && dist >= kMinDistanceUnits) {
@@ -2552,7 +3185,9 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             labelText = labelName;
             labelIcon = nullptr;
             labelSubtitle.clear();
+            labelMoreRows.clear();
             focusDistance.clear();
+            labelIsObjective = false;
             labelDimmed = false;
             look = nullptr;
         }
@@ -2576,6 +3211,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             RE::FormID id;
             float bearing;
             float angle;
+            bool enemy;
         };
         std::vector<RimSlot> rimSlots;
         rimSlots.reserve(rim->entries.size());
@@ -2584,9 +3220,15 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             const float dy = e.position.y - f.playerPos.y;
             if (_rimCombatFade <= 0.0f || std::hypot(dx, dy) >= range) continue;
             const ImVec2 rp = WorldToGlance(e.position, f.playerPos, glanceScale, glanceRotation);
-            if (boundary.Contains(ImVec2(center.x + rp.x, center.y + rp.y))) continue;
+            if (boundary.Contains(ImVec2(center.x + rp.x, center.y + rp.y), rimMarkerEdge)) continue;
             const float bearing = std::atan2(dx, dy);
-            rimSlots.push_back({ e.formID, bearing, bearing });
+            rimSlots.push_back({ e.formID, bearing, bearing, false });
+        }
+        if (!rimSlots.empty()) {
+            for (const auto& enemy : rimEnemies) {
+                const float bearing = std::atan2(enemy.position.x - f.playerPos.x, enemy.position.y - f.playerPos.y);
+                rimSlots.push_back({ enemy.id, bearing, bearing, true });
+            }
         }
         std::ranges::sort(rimSlots, [](const RimSlot& a, const RimSlot& b) {
             return a.bearing != b.bearing ? a.bearing < b.bearing : a.id < b.id;
@@ -2603,16 +3245,19 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             // Independent of focus: selection reads the drawn position.
             const auto separate = [&](RimSlot& a_low, RimSlot& a_high, float a_wrap) {
                 const float overlap = minGap - (a_high.angle + a_wrap - a_low.angle);
-                if (overlap <= 0.0f) return;
-                a_low.angle -= overlap * 0.5f;
-                a_high.angle += overlap * 0.5f;
+                if (overlap <= 0.0f || (a_low.enemy && a_high.enemy)) return;
+                const float lowShare = a_low.enemy ? 0.0f : a_high.enemy ? 1.0f : 0.5f;
+                a_low.angle -= overlap * lowShare;
+                a_high.angle += overlap * (1.0f - lowShare);
             };
             for (int pass = 0; pass < kRelaxPasses; ++pass) {
                 for (std::size_t i = 0; i + 1 < rimSlotCount; ++i) separate(rimSlots[i], rimSlots[i + 1], 0.0f);
                 separate(rimSlots.back(), rimSlots.front(), kTwoPi);
             }
         }
-        for (const auto& slot : rimSlots) rimTargets[slot.id] = slot.angle - slot.bearing;
+        for (const auto& slot : rimSlots) {
+            if (!slot.enemy) rimTargets[slot.id] = slot.angle - slot.bearing;
+        }
         std::erase_if(s_rimOffsets, [&](const auto& a_kv) { return !rimTargets.contains(a_kv.first); });
         constexpr float kRimEaseRate = 10.0f;
         const float rimEase = 1.0f - std::exp(-kRimEaseRate * labelDt);
@@ -2640,7 +3285,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
             if (alpha <= 0.0f) return;
             const ImVec2 rp = WorldToGlance(e.position, f.playerPos, glanceScale, glanceRotation);
             const ImVec2 projected(center.x + rp.x, center.y + rp.y);
-            ImVec2 drawPos = boundary.Contains(projected)
+            ImVec2 drawPos = boundary.Contains(projected, rimMarkerEdge)
                 ? projected
                 : boundary.ClampFromCenter(projected, kGlanceRimMarkerInset);
             float drawnOffset = 0.0f;
@@ -2684,6 +3329,9 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
         }
         if (rimLook) drawRimMarker(*rimLook);
     }
+    for (const auto& enemy : rimEnemies) MapDraw::DrawDotFx(dl, enemy.at, rimEnemyRadius, enemy.color);
+    DrawThreatArcs(dl, boundary, rimEnemyArcs, settings->navGlanceRange(f.isExterior), settings->navHostileRangeUnits(),
+                   rimEnemyExtent, a_alpha);
 
     perfLaps.Mark("rimMarkersLabel");
 
@@ -2699,7 +3347,7 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                                        : TextureManager::GetCategoryIcon(m.iconType);
 
         const ImVec2 projected(center.x + rp.x, center.y + rp.y);
-        const ImVec2 drawPos = boundary.Contains(projected)
+        const ImVec2 drawPos = boundary.Contains(projected, rimMarkerEdge)
             ? projected
             : boundary.ClampFromCenter(projected, kGlanceRimMarkerInset);
 
@@ -2745,6 +3393,28 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     DrawPlayerArrow(dl, center, arrowAngle, SmoothstepLocal(_retraceFade), a_alpha);
 
     perfLaps.Mark("coneArrow");
+    const bool showDistance = followCamera && look && !focusDistance.empty();
+    ImFont* distFont = nullptr;
+    float distSize = 0.0f;
+    float distFocus = 0.0f;
+    ImVec2 distDims{};
+    ImVec2 distPos{};
+    if (showDistance) {
+        distFont = FontManager::GetSingleton()->GetHeadingFont();
+        if (!distFont) distFont = ImGui::GetFont();
+        distSize = distFont->LegacySize * UIScale::Font() *
+            std::clamp(settings->navGlanceLabelScale, 0.5f, 3.0f) * 0.85f;
+        distDims = distFont->CalcTextSizeA(distSize, FLT_MAX, 0.0f, focusDistance.c_str());
+        const ImVec2 rp = WorldToGlance(look->position, f.playerPos, glanceScale, glanceRotation);
+        const ImVec2 projected(center.x + rp.x, center.y + rp.y);
+        const ImVec2 iconPos = boundary.Contains(projected, rimMarkerEdge)
+            ? projected
+            : boundary.ClampFromCenter(projected, kGlanceRimMarkerInset);
+        const float iconHalf = 1.3f * UIScale::Px(20.0f * settings->navGlancePinSize / (2.0f * MapDraw::kPinRadius));
+        distPos.x = std::clamp(iconPos.x - distDims.x * 0.5f, 0.0f, (std::max)(0.0f, disp.x - distDims.x));
+        distPos.y = (std::max)(0.0f, iconPos.y - iconHalf - distDims.y);
+        distFocus = s_rimFocus.For(labelId);
+    }
 
     if (settings->navGlanceShowCardinals) {
         constexpr float kDirs[4][2] = { { 0.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, -1.0f }, { -1.0f, 0.0f } };
@@ -2757,115 +3427,93 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
                                                        -(cardinalGap + cardinalHalfDiag));
             const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(cardinalFontSize, FLT_MAX, 0.0f, cardinalText[i]);
             const ImVec2 tpos(at.x - sz.x * 0.5f, at.y - sz.y * 0.5f);
+            float letterAlpha = a_alpha;
+            if (showDistance) {
+                const float gapX = std::abs(at.x - (distPos.x + distDims.x * 0.5f)) - (sz.x + distDims.x) * 0.5f;
+                const float gapY = std::abs(at.y - (distPos.y + distDims.y * 0.5f)) - (sz.y + distDims.y) * 0.5f;
+                const float covered = std::clamp(1.0f - (std::max)(gapX, gapY) / UIScale::Px(6.0f), 0.0f, 1.0f);
+                letterAlpha *= 1.0f - covered * distFocus;
+            }
             dl->AddText(ImGui::GetFont(), cardinalFontSize,
                         ImVec2(tpos.x + UIScale::Px(1.0f), tpos.y + UIScale::Px(1.0f)),
-                        FadeCol(IM_COL32(0, 0, 0, 200), a_alpha), cardinalText[i]);
+                        FadeCol(IM_COL32(0, 0, 0, 200), letterAlpha), cardinalText[i]);
             // North keeps the title colour so it reads first at a glance.
             dl->AddText(ImGui::GetFont(), cardinalFontSize, tpos,
-                        FadeCol(i == 0 ? MapTheme::kHeaderText : MapTheme::kBodyText, a_alpha),
+                        FadeCol(i == 0 ? MapTheme::kHeaderText : MapTheme::kBodyText, letterAlpha),
                         cardinalText[i]);
         }
     }
 
     if (settings->navGlanceShowLabel) {
-        s_radarLabel.Update(labelId, labelName, std::move(labelText), std::move(labelSubtitle), labelIcon, labelIconTint, labelDimmed, labelDt);
+        std::vector<LabelRow> rows{ { std::move(labelText), std::move(labelSubtitle), labelIcon, labelIconTint,
+                                      labelDimmed, labelIsObjective } };
+        std::ranges::move(labelMoreRows, std::back_inserter(rows));
+        s_radarLabel.Update(labelId, labelName, std::move(rows), labelDt);
     }
-    if (followCamera && look && !focusDistance.empty()) {
-        ImFont* distFont = FontManager::GetSingleton()->GetHeadingFont();
-        if (!distFont) distFont = ImGui::GetFont();
-        const float distSize = distFont->FontSize * UIScale::Font() *
-            std::clamp(settings->navGlanceLabelScale, 0.5f, 3.0f) * 0.85f;
-        const ImVec2 dsz = distFont->CalcTextSizeA(distSize, FLT_MAX, 0.0f, focusDistance.c_str());
-        const ImVec2 rp = WorldToGlance(look->position, f.playerPos, glanceScale, glanceRotation);
-        const ImVec2 projected(center.x + rp.x, center.y + rp.y);
-        const ImVec2 iconPos = boundary.Contains(projected)
-            ? projected
-            : boundary.ClampFromCenter(projected, kGlanceRimMarkerInset);
-        const float iconHalf = 1.3f * UIScale::Px(20.0f * settings->navGlancePinSize / (2.0f * MapDraw::kPinRadius));
-        const float dx = std::clamp(iconPos.x - dsz.x * 0.5f, 0.0f, (std::max)(0.0f, disp.x - dsz.x));
-        const float dy = (std::max)(0.0f, iconPos.y - iconHalf - dsz.y);
-        const float distAlpha = a_alpha * s_rimFocus.For(labelId);
-        dl->AddText(distFont, distSize, ImVec2(dx + UIScale::Px(1.0f), dy + UIScale::Px(1.0f)),
+    if (showDistance) {
+        const float distAlpha = a_alpha * distFocus;
+        dl->AddText(distFont, distSize, ImVec2(distPos.x + UIScale::Px(1.0f), distPos.y + UIScale::Px(1.0f)),
                     FadeCol(IM_COL32(0, 0, 0, 200), distAlpha), focusDistance.c_str());
-        dl->AddText(distFont, distSize, ImVec2(dx, dy),
+        dl->AddText(distFont, distSize, distPos,
                     FadeCol(MapTheme::kHeaderText, distAlpha), focusDistance.c_str());
     }
 
-    if (settings->navGlanceShowLabel && !s_radarLabel.text.empty()) {
-        ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
-        if (!titleFont) titleFont = ImGui::GetFont();
-        const float titleSize = titleFont->FontSize * UIScale::Font() *
-            std::clamp(settings->navGlanceLabelScale, 0.5f, 3.0f);
-        const std::string& bannerTitle = s_radarLabel.text;
-        const float tracking = titleSize * 0.08f;
-        const float wrapWidth = halfSize * 3.0f;
-        std::vector<std::string> titleLines = WrapBannerLines(titleFont, titleSize, bannerTitle, tracking, wrapWidth);
-        if (titleLines.size() > 1) {
-            titleLines.resize(1);
-            titleLines.front() += "...";
-        }
-        const float lineHeight = titleSize * 1.05f;
-        float titleWidth = 0.0f;
-        for (const auto& line : titleLines) {
-            titleWidth = (std::max)(titleWidth, TrackedTextWidth(titleFont, titleSize, line.c_str(), tracking));
-        }
-        const ImVec2 tsz(titleWidth, titleSize + lineHeight * static_cast<float>(titleLines.size() - 1));
-        const float ruleGap = UIScale::Px(3.0f);
-        const float ruleBlock = ruleGap * 2.0f + 1.0f;
-        const float gap = UIScale::Px(4.0f);
+    if (settings->navGlanceShowLabel && !s_radarLabel.Empty()) {
         const float labelRing = (std::max)(rimIconRing, settings->navGlanceShowCardinals
             ? cardinalRing + UIScale::Px(static_cast<float>((std::max)(0, -settings->navGlanceCardinalOffset)))
             : 0.0f);
-        const char* subtitle = s_radarLabel.subtitle.c_str();
-        const float subtitleSize = titleSize * 0.85f;
-        const ImVec2 ssz = s_radarLabel.subtitle.empty()
-            ? ImVec2(0.0f, 0.0f)
-            : titleFont->CalcTextSizeA(subtitleSize, FLT_MAX, 0.0f, subtitle);
-        float ty = center.y + halfSize + labelRing + gap;
-        if (ty + tsz.y + ruleBlock + ssz.y > disp.y) {
-            ty = center.y - halfSize - labelRing - gap - tsz.y - ruleBlock - ssz.y;
-        }
-        const float labelAlpha = a_alpha * s_radarLabel.alpha;
-        // Floor at label scale 0.85: the quest icon art breaks up below it.
-        constexpr float kMinIconLabelScale = 0.85f;
-        const float iconSize = s_radarLabel.icon
-            ? (std::max)(titleSize, titleFont->FontSize * UIScale::Font() * kMinIconLabelScale)
-            : 0.0f;
-        const float iconGap = s_radarLabel.icon ? UIScale::Px(5.0f) : 0.0f;
-        const float totalW = iconSize + iconGap + tsz.x;
-        const float left = std::clamp(center.x - totalW * 0.5f, 0.0f, (std::max)(0.0f, disp.x - totalW));
-        const float tx = left + iconSize + iconGap;
-        const auto lineX = [&](const std::string& a_line) {
-            return tx + (titleWidth - TrackedTextWidth(titleFont, titleSize, a_line.c_str(), tracking)) * 0.5f;
-        };
-        const float firstLineX = lineX(titleLines.front());
-        if (s_radarLabel.icon) {
-            float capMid = titleSize * 0.5f;
-            if (const ImFontGlyph* cap = titleFont->FindGlyph('H')) {
-                capMid = (cap->Y0 + cap->Y1) * 0.5f * (titleSize / titleFont->FontSize);
-            }
-            const auto iconRect = MapDraw::SnapIconRect(firstLineX - iconGap - iconSize * 0.5f, ty + capMid, iconSize);
-            MapDraw::DrawPin(dl, (iconRect.min.x + iconRect.max.x) * 0.5f, (iconRect.min.y + iconRect.max.y) * 0.5f,
-                             0.0f, 1u, s_radarLabel.icon,
-                             (iconRect.max.x - iconRect.min.x) / 32.0f, s_radarLabel.iconTint,
-                             labelAlpha * (s_radarLabel.dimmed ? 0.5f : 1.0f), UIScale::Master(),
-                             /*customPin=*/false);
-        }
-        const ImU32 labelColor = IM_COL32(settings->navGlanceLabelColorR, settings->navGlanceLabelColorG,
+        const float reach = halfSize + labelRing + UIScale::Px(4.0f);
+        const LabelStackPlace place{ center.x, center.y - reach, center.y + reach, halfSize * 3.0f, disp };
+        const ImU32 titleColor = IM_COL32(settings->navGlanceLabelColorR, settings->navGlanceLabelColorG,
                                           settings->navGlanceLabelColorB, 255);
-        for (std::size_t i = 0; i < titleLines.size(); ++i) {
-            const float ly = ty + lineHeight * static_cast<float>(i);
-            DrawBannerText(dl, titleFont, titleSize, ImVec2(std::round(lineX(titleLines[i])), std::round(ly)),
-                           titleLines[i].c_str(), tracking, labelColor, labelAlpha);
+        DrawLabelStack(dl, s_radarLabel.rows, place, std::clamp(settings->navGlanceLabelScale, 0.5f, 3.0f),
+                       titleColor, a_alpha * s_radarLabel.alpha);
         }
-        const float ruleY = ty + tsz.y + ruleGap;
-        DrawFadingRule(dl, left + totalW * 0.5f, ruleY, totalW + UIScale::Px(40.0f), labelColor, labelAlpha);
-        if (!s_radarLabel.subtitle.empty()) {
-            const float sx = std::clamp(center.x - ssz.x * 0.5f, 0.0f, (std::max)(0.0f, disp.x - ssz.x));
-            const float sy = ruleY + 1.0f + ruleGap;
-            DrawBannerText(dl, titleFont, subtitleSize, ImVec2(std::round(sx), std::round(sy)), subtitle, 0.0f,
-                           MapTheme::kBodyText, labelAlpha);
+}
+
+namespace {
+    bool InspectFollowsCamera() { return Settings::GetSingleton()->navInspectOrientation == 1; }
+
+    float TurningCaptureSide(float a_viewWidth, float a_aspect) { return std::hypot(a_viewWidth, a_viewWidth / a_aspect); }
+
+    struct MapPlacement {
+        ImVec2 min, size, pivot;
+        float  turnCos = 1.0f, turnSin = 0.0f;
+
+        ImVec2 Turn(ImVec2 a_at) const {
+            const float x = a_at.x - pivot.x, y = a_at.y - pivot.y;
+            return { pivot.x + x * turnCos + y * turnSin, pivot.y - x * turnSin + y * turnCos };
         }
+        };
+
+    bool PlaceAroundPlayer(const MinimapRenderer::SnapshotProjection& a_snap, const RE::NiPoint3& a_player, float a_pixelsPerUnit,
+                           float a_turn, MapPlacement& a_out) {
+        constexpr float kProbe = 128.0f;
+        const auto toUV = [&](float a_x, float a_y, ImVec2& a_uv) {
+            return ProjectWithSnapshot(a_snap, { a_player.x + a_x, a_player.y + a_y, a_player.z }, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), a_uv);
+        };
+        ImVec2 at, east, north;
+        if (!toUV(0.0f, 0.0f, at) || !toUV(kProbe, 0.0f, east) || !toUV(0.0f, kProbe, north)) return false;
+        const float uPerUnit = std::hypot(east.x - at.x, north.x - at.x) / kProbe;
+        const float vPerUnit = std::hypot(east.y - at.y, north.y - at.y) / kProbe;
+        if (!std::isfinite(uPerUnit) || !std::isfinite(vPerUnit) || uPerUnit <= 0.0f || vPerUnit <= 0.0f) return false;
+        a_out.size    = ImVec2(a_pixelsPerUnit / uPerUnit, a_pixelsPerUnit / vPerUnit);
+        a_out.min     = ImVec2(a_out.pivot.x - at.x * a_out.size.x, a_out.pivot.y - at.y * a_out.size.y);
+        a_out.turnCos = std::cos(a_turn);
+        a_out.turnSin = std::sin(a_turn);
+        return true;
+            }
+
+    const CardSurface::Shape& InspectFrameShape(ImVec2 a_min, ImVec2 a_max) {
+        static CardSurface::Shape shape;
+        return CardSurface::KeepShape(shape, a_min, a_max, { a_min, { a_max.x, a_min.y }, a_max, { a_min.x, a_max.y } }, UIScale::Master());
+        }
+
+    void DrawInspectFrame(ImDrawList* a_dl, ImVec2 a_min, ImVec2 a_max, float a_alpha) {
+        const ImU32 gold = Settings::GetSingleton()->PanelGoldCol();
+        CardSurface::DrawGildedEdge(a_dl, InspectFrameShape(a_min, a_max), MapDraw::WithAlpha(gold, a_alpha));
+        for (const ImVec2 corner : { a_min, ImVec2(a_max.x, a_min.y), a_max, ImVec2(a_min.x, a_max.y) })
+            PanelStyle::DrawGoldGem(a_dl, corner, gold, a_alpha, UIScale::Master());
     }
 }
 
@@ -2886,9 +3534,6 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
     const float boxH = disp.y * pct;
     const float overlayAspect = (boxH > 1e-3f) ? (boxW / boxH) : (16.0f / 9.0f);
     _overlayAspect.store(overlayAspect);
-
-    const float cropW = 1.0f;  // full texture; kept so the virtual-rect math below is unchanged
-    const float cropH = 1.0f;
     ImVec2 uv0(0.0f, 0.0f);
     ImVec2 uv1(1.0f, 1.0f);
 
@@ -2896,8 +3541,14 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
     const ImVec2 max(min.x + boxW, min.y + boxH);
 
     const float panelAlpha = a_alpha * Settings::GetSingleton()->navInspectOpacity;
-    dl->AddRectFilled(min, max, FadeCol(IM_COL32(8, 9, 10, 230), panelAlpha), UIScale::Px(MapTheme::kPanelRounding));
-    dl->AddRect(min, max, FadeCol(Settings::GetSingleton()->BorderCol(), panelAlpha), UIScale::Px(MapTheme::kPanelRounding), 0, UIScale::Px(MapTheme::kPanelBorderW));
+    const bool gildedFrame = Settings::GetSingleton()->navInspectGilded;
+    if (gildedFrame) {
+        if (Settings::GetSingleton()->bgShadow) CardSurface::DrawSoftShadow(dl, InspectFrameShape(min, max), panelAlpha);
+    }
+    dl->AddRectFilled(min, max, FadeCol(IM_COL32(8, 9, 10, 255), panelAlpha), UIScale::Px(MapTheme::kPanelRounding));
+    if (!gildedFrame) {
+        dl->AddRect(min, max, FadeCol(Settings::GetSingleton()->BorderCol(), panelAlpha), UIScale::Px(MapTheme::kPanelRounding), UIScale::Px(MapTheme::kPanelBorderW));
+    }
 
     ImVec2 scroll(0.0f, 0.0f);
     constexpr int kRadarFraming = 3;
@@ -2908,14 +3559,30 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
             scroll = ImVec2((uvAtCapture.x - uvNow.x) * boxW, (uvAtCapture.y - uvNow.y) * boxH);
         }
     }
-    const ImVec2 imageMin(min.x + scroll.x, min.y + scroll.y);
-    const ImVec2 imageMax(max.x + scroll.x, max.y + scroll.y);
+    MapPlacement placement;
+    placement.min   = ImVec2(min.x + scroll.x, min.y + scroll.y);
+    placement.size  = ImVec2(boxW, boxH);
+    placement.pivot = ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+
+    const bool radarView = _inspectMode.load() == InspectViewMode::Radar || snap.framing == kRadarFraming;
+    const bool turning   = InspectFollowsCamera() && radarView && snap.valid &&
+                           PlaceAroundPlayer(snap, f.playerPos, boxW / InspectRadarRange(), f.cameraAngle - snap.northRot, placement);
+    const float upAngle = turning ? f.cameraAngle : snap.northRot;
+    const auto  projectOnMap = [&](const RE::NiPoint3& a_world, ImVec2& a_at) {
+        if (!ProjectWithSnapshot(snap, a_world, placement.min, placement.size, a_at)) return false;
+        a_at = placement.Turn(a_at);
+        return true;
+    };
 
     if (snap.valid && snap.srv) {
         const ImU32 tint = snap.stale ? IM_COL32(255, 255, 255, 150) : IM_COL32_WHITE;
         dl->PushClipRect(min, max, true);
         auto* easeDraw = MinimapSnapshotTransition::BeginDraw(dl, snap);
-        dl->AddImage(reinterpret_cast<ImTextureID>(MinimapSnapshotTransition::DrawSRV(snap)), imageMin, imageMax, uv0, uv1, FadeCol(tint, a_alpha));
+        const ImVec2 imageMin = placement.min, imageMax(imageMin.x + placement.size.x, imageMin.y + placement.size.y);
+        dl->AddImageQuad(reinterpret_cast<ImTextureID>(MinimapSnapshotTransition::DrawSRV(snap)),
+                         placement.Turn(imageMin), placement.Turn(ImVec2(imageMax.x, imageMin.y)),
+                         placement.Turn(imageMax), placement.Turn(ImVec2(imageMin.x, imageMax.y)),
+                         uv0, ImVec2(uv1.x, uv0.y), uv1, ImVec2(uv0.x, uv1.y), FadeCol(tint, a_alpha));
         MinimapSnapshotTransition::EndDraw(dl, easeDraw);
         dl->PopClipRect();
     }
@@ -2930,14 +3597,48 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
         }
     }
 
-    float vW = boxW / cropW;
-    float vH = boxH / cropH;
-    const ImVec2 vMin(imageMin.x - uv0.x * vW, imageMin.y - uv0.y * vH);
-    const ImVec2 vSize(vW, vH);
+    const bool routeRequested = _inspectRouteRequested.exchange(false) && _inspectView == InspectView::Default;
+    const int queuedStep = _inspectCategoryStep.exchange(0);
+    const int categoryStep = f.inspectHeld ? queuedStep : 0;
+    float toastTop = min.y + UIScale::Px(16.0f);
 
     perfLaps.Mark("setupBackdrop");
 
     if (snap.valid) {
+        const auto onVisibleMap = [&](const RE::NiPoint3& a_pos) {
+            ImVec2 at;
+            return projectOnMap(a_pos, at) &&
+                   at.x >= min.x && at.x <= max.x && at.y >= min.y && at.y <= max.y;
+        };
+        const auto countInView = [&](InspectView a_view) {
+            if (a_view == InspectView::People) {
+                return std::ranges::count_if(_actorGhosts, [&](const auto& a_entry) {
+                    return !a_entry.second.frozen && onVisibleMap(a_entry.second.position);
+                });
+            }
+            return std::ranges::count_if(snap.entities, [&](const auto& e) {
+                float unusedAlpha = 1.0f;
+                return e.discovered && IsInViewCategory(a_view, e.category) && onVisibleMap(e.position) &&
+                       HolderLootAlpha(e, unusedAlpha);
+            });
+        };
+        const auto viewBeside = [&](InspectView a_view, int a_step) {
+            constexpr int kViewCount = static_cast<int>(InspectView::Count);
+            int index = static_cast<int>(a_view);
+            do {
+                index = (index + a_step + kViewCount) % kViewCount;
+            } while (index != static_cast<int>(InspectView::Default) && countInView(static_cast<InspectView>(index)) == 0);
+            return static_cast<InspectView>(index);
+        };
+
+        const InspectView steppedView = categoryStep != 0 ? viewBeside(_inspectView, categoryStep) : _inspectView;
+        if (steppedView != _inspectView) {
+            _inspectView = steppedView;
+            _inspectViewFade = _inspectView == InspectView::Default ? 1.0f : 0.0f;
+        }
+        constexpr float kViewFadeSeconds = 0.15f;
+        _inspectViewFade = (std::min)(1.0f, _inspectViewFade + ImGui::GetIO().DeltaTime / kViewFadeSeconds);
+        const bool categoryView = _inspectView != InspectView::Default;
         std::vector<std::vector<ImVec2>> visibleSegments;
         std::vector<std::vector<float>> visibleSegmentZ;
         const bool showTrail = Settings::GetSingleton()->enablePathTracking &&
@@ -2952,7 +3653,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                 ptsZ.reserve(seg.size());
                 for (const auto& p : seg) {
                     ImVec2 screen;
-                    if (ProjectWithSnapshot(snap, p, vMin, vSize, screen)) {
+                    if (projectOnMap(p, screen)) {
                         pts.push_back(screen);
                         ptsZ.push_back(p.z);
                     }
@@ -2969,7 +3670,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                                    TrailHeadNearPlayer(f.segments, f.playerPos),
                                    PathTracker::GetSingleton()->IsTracking(),
                                    ImVec2(0.0f, 0.0f), 0.0f,
-                                   f.playerAngle - snap.northRot, true,
+                                   f.playerAngle - upAngle, true,
                                    nullptr, 0, a_alpha,
                                    &visibleSegmentZ, f.playerPos.z);
             dl->PopClipRect();
@@ -2988,7 +3689,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                     const auto& p = route.points[i];
                     if (i > 0) arc += std::hypot(p.x - route.points[i - 1].x, p.y - route.points[i - 1].y);
                     ImVec2 screen;
-                    if (ProjectWithSnapshot(snap, p, vMin, vSize, screen)) {
+                    if (projectOnMap(p, screen)) {
                         routePts.push_back(screen);
                         routeArcs.push_back(arc);
                     }
@@ -3009,7 +3710,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                     for (std::size_t i = 0; i < rest.size(); ++i) {
                         if (i > 0) arc += std::hypot(rest[i].x - rest[i - 1].x, rest[i].y - rest[i - 1].y);
                         ImVec2 screen;
-                        if (ProjectWithSnapshot(snap, rest[i], vMin, vSize, screen)) {
+                        if (projectOnMap(rest[i], screen)) {
                             restPts.push_back(screen);
                             restArcs.push_back(arc);
                         }
@@ -3022,7 +3723,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                 std::vector<float> leadArcs;
                 for (std::size_t i = 0; i < route.lead.size(); ++i) {
                     ImVec2 screen;
-                    if (ProjectWithSnapshot(snap, route.lead[i], vMin, vSize, screen)) {
+                    if (projectOnMap(route.lead[i], screen)) {
                         leadPts.push_back(screen);
                         leadArcs.push_back(i == 0 ? 0.0f : std::hypot(route.lead[i].x - route.lead[0].x, route.lead[i].y - route.lead[0].y));
                     }
@@ -3038,7 +3739,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
 
         {
             auto* s = Settings::GetSingleton();
-            if (s->InspectAnyEntity()) {
+            if (categoryView || s->InspectAnyEntity()) {
                 // Icon box side length in screen px, user-configurable
                 // (Settings::navInspectEntityIconSize, 10-80 in SettingsMenu).
                 const float half = UIScale::Px(static_cast<float>(s->navInspectEntityIconSize) * 0.5f);
@@ -3047,12 +3748,16 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                 for (const auto& e : snap.entities) {
                     if (!e.discovered) continue;  // proximity fog: never seen it yet
                     using Cat = EntityMarkerSource::Category;
-                    if (!s->InspectSubEnabled(e.category, e.subCategory)) continue;  // flat per-view subtype gate
-                    float entityAlpha = a_alpha;
+                    const bool inCategory = IsInViewCategory(_inspectView, e.category);
+                    if (categoryView && !inCategory && e.category != Cat::Door) continue;
+                    if (!inCategory && !s->InspectSubEnabled(e.category, e.subCategory)) continue;
+                    constexpr float kFadedDoorAlpha = 0.4f;
+                    float entityAlpha = !categoryView ? a_alpha
+                        : inCategory ? a_alpha * _inspectViewFade : a_alpha * kFadedDoorAlpha;
                     if (!HolderLootAlpha(e, entityAlpha)) continue;
 
                     ImVec2 g;
-                    if (!ProjectWithSnapshot(snap, e.position, vMin, vSize, g)) continue;
+                    if (!projectOnMap(e.position, g)) continue;
 
                     ImU32 doorTint = 0;
                     ID3D11ShaderResourceView* icon = DoorDestinationIcon(e, snap.isExterior ? snap.worldSpaceID : snap.cellID, doorTint);
@@ -3109,27 +3814,26 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
         }
 
         perfLaps.Mark("entities");
-
-        if (Settings::GetSingleton()->navActorAnyVisible()) {
+        const bool peopleView = _inspectView == InspectView::People;
+        if (peopleView || (!categoryView && Settings::GetSingleton()->navActorAnyVisible())) {
             auto* s = Settings::GetSingleton();
             const float actorDotRadius = UIScale::Px(static_cast<float>(s->navInspectActorDotSize));
             dl->PushClipRect(min, max, true);
             for (const auto& [formID, ghost] : _actorGhosts) {
                 using Al = ActorMarkerSource::ActorMarker::Allegiance;
-                if (Al::Ally == ghost.allegiance && !s->navActorShowAlly) continue;
-                if (Al::Hostile == ghost.allegiance && !s->navActorShowHostile) continue;
-                if (Al::Neutral == ghost.allegiance && !s->navActorShowNeutral) continue;
-                if (Al::Animal == ghost.allegiance && !s->navActorShowAnimal) continue;
+                if (!peopleView && Al::Ally == ghost.allegiance && !s->navActorShowAlly) continue;
+                if (!peopleView && Al::Hostile == ghost.allegiance && !s->navActorShowHostile) continue;
+                if (!peopleView && Al::Neutral == ghost.allegiance && !s->navActorShowNeutral) continue;
+                if (!peopleView && Al::Animal == ghost.allegiance && !s->navActorShowAnimal) continue;
 
                 ImVec2 g;
-                if (!ProjectWithSnapshot(snap, ghost.position, vMin, vSize, g)) continue;
+                if (!projectOnMap(ghost.position, g)) continue;
 
                 const ImU32 col = Al::Ally == ghost.allegiance ? MapTheme::kActorAlly
                                  : Al::Hostile == ghost.allegiance ? (ghost.engaged ? MapTheme::kActorHostile : MapTheme::kActorHostileIdle)
                                  : Al::Animal == ghost.allegiance ? MapTheme::kActorAnimal
                                  : MapTheme::kActorNeutral;
-                // ghost.alpha carries fade-in AND fade-out (merge fade machine).
-                MapDraw::DrawDotFx(dl, g, actorDotRadius, FadeCol(col, a_alpha * ghost.alpha));
+                MapDraw::DrawDotFx(dl, g, actorDotRadius, FadeCol(col, a_alpha * ghost.alpha * _inspectViewFade));
             }
             dl->PopClipRect();
         }
@@ -3138,12 +3842,25 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
 
         dl->PushClipRect(min, max, true);
         ImVec2 pScreen;
-        if (ProjectWithSnapshot(snap, f.playerPos, vMin, vSize, pScreen)) {
-            // Camera view cone under the arrow, same north-relative correction as the arrow.
-            DrawViewCone(dl, pScreen, f.cameraAngle - snap.northRot, UIScale::Px(48.0f), a_alpha);
-            // Draw player arrow
-            // Relative to snapshot north.
-            DrawPlayerArrow(dl, pScreen, f.playerAngle - snap.northRot, SmoothstepLocal(_retraceFade), a_alpha);
+        if (projectOnMap(f.playerPos, pScreen)) {
+            DrawViewCone(dl, pScreen, f.cameraAngle - upAngle, UIScale::Px(48.0f), a_alpha);
+            DrawPlayerArrow(dl, pScreen, f.playerAngle - upAngle, SmoothstepLocal(_retraceFade), a_alpha);
+        }
+
+        const auto locations = f.isExterior && Settings::GetSingleton()->navRimMarkersEnabled ? RimMarkerSource::Get() : nullptr;
+        const bool locationsValid = locations && locations->worldSpaceID == f.worldSpaceID;
+        if (locationsValid) {
+            const float pinScale = UIScale::Px(static_cast<float>(Settings::GetSingleton()->navInspectPinSize)) /
+                                   (2.0f * MapDraw::kPinRadius);
+            for (const auto& e : locations->entries) {
+                ImVec2 at;
+                if (!projectOnMap({ e.position.x, e.position.y, f.playerPos.z }, at)) continue;
+                const std::uint32_t rgb = e.pngiiColor;
+                const ImU32 tint = rgb ? IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255)
+                                       : IM_COL32(255, 255, 255, 0);
+                MapDraw::DrawPin(dl, at.x, at.y, 0.0f, 1u, RimMarkerIcon(e), pinScale, tint, a_alpha,
+                                 UIScale::Master(), /*customPin=*/false);
+            }
         }
 
         for (const MapMarker* mp : CollectVisibleMarkers(f.markers, f.isExterior,
@@ -3152,7 +3869,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
             const MapMarker& m = *mp;
             RE::NiPoint3 projPos{ m.position.x, m.position.y, f.playerPos.z };
             ImVec2 mScreen;
-            if (ProjectWithSnapshot(snap, projPos, vMin, vSize, mScreen)) {
+            if (projectOnMap(projPos, mScreen)) {
                 const std::uint32_t drawIconType = m.isDestination ? 0u : m.iconType;
                 auto* pinSrv = m.isDestination ? TextureManager::GetIconByName("destination")
                                                : TextureManager::GetCategoryIcon(m.iconType, true);
@@ -3188,7 +3905,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
                 auto* questSrv = quest.isDoor ? doorQuestSrv : (directQuestSrv ? directQuestSrv : doorQuestSrv);
                 if (!questSrv) continue;
                 ImVec2 qScreen;
-                if (!ProjectWithSnapshot(snap, quest.position, vMin, vSize, qScreen)) continue;
+                if (!projectOnMap(quest.position, qScreen)) continue;
                 if (qScreen.x < min.x || qScreen.x > max.x ||
                     qScreen.y < min.y || qScreen.y > max.y) continue;
                 const float dx = quest.position.x - f.playerPos.x;
@@ -3206,16 +3923,133 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
         }
         dl->PopClipRect();
         perfLaps.Mark("questIcons");
+
+        const bool snapSameSpace = snap.isExterior == f.isExterior &&
+            (f.isExterior ? snap.worldSpaceID == f.worldSpaceID : snap.cellID == f.cellID);
+        if (snapSameSpace) {
+            using Kind = InspectTarget::Kind;
+            const auto* settings = Settings::GetSingleton();
+            const auto dest = MarkerManager::GetSingleton()->GetVanillaDestination();
+            std::vector<InspectTarget> targets;
+            std::vector<NearbyCandidate> items;
+            const auto add = [&](Kind a_kind, RE::FormID a_id, const RE::NiPoint3& a_pos, float a_projectZ,
+                                 std::string a_name, std::uint32_t a_markerID, bool a_isDestination) {
+                if (a_name.empty() || std::ranges::find(items, a_id, &NearbyCandidate::id) != items.end()) return;
+                ImVec2 at;
+                if (!projectOnMap({ a_pos.x, a_pos.y, a_projectZ }, at)) return;
+                if (at.x < min.x || at.x > max.x || at.y < min.y || at.y > max.y) return;
+                targets.push_back({ a_kind, a_markerID, a_isDestination, at });
+                items.push_back({ a_id, a_pos, std::move(a_name), nullptr, false });
+            };
+            const auto isDest = [&](RE::FormID a_id) { return dest.active && a_id != 0 && dest.sourceFormID == a_id; };
+
+            const auto nameOf = [](RE::FormID a_id) -> std::string {
+                auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id);
+                const char* name = ref ? ref->GetDisplayFullName() : nullptr;
+                return name ? name : "";
+            };
+            if (peopleView) {
+                for (const auto& [id, ghost] : _actorGhosts) {
+                    if (ghost.frozen) continue;
+                    auto name = nameOf(id);
+                    if (ghost.allegiance == ActorMarkerSource::ActorMarker::Allegiance::Hostile && !name.empty())
+                        name = std::format("{}, {} {}", name, LocalizationManager::Get("Navigation.LevelAbbrev"), ghost.level);
+                    add(Kind::Item, id, ghost.position, ghost.position.z, std::move(name), 0, false);
+                }
+            } else if (categoryView) {
+                for (const auto& e : snap.entities) {
+                    float unusedAlpha = 1.0f;
+                    if (!e.discovered || !IsInViewCategory(_inspectView, e.category) || !HolderLootAlpha(e, unusedAlpha)) continue;
+                    add(Kind::Item, e.formID, e.position, e.position.z, nameOf(e.formID), 0, false);
+                }
     } else {
-        // Fallback
-        const float unavailableSize = ImGui::GetFont()->FontSize * UIScale::Font();
+                if (settings->navMaxQuestMarkers > 0 && !f.questTargets.empty()) {
+                    QuestTracker::GetSingleton()->RequestRadarRefresh();
+                    if (const auto rows = QuestTracker::GetSingleton()->GetRadarRows()) {
+                        for (const auto& quest : f.questTargets) {
+                            add(Kind::Quest, quest.refID, quest.position, quest.position.z,
+                                QuestMarkerName(*rows, quest.refID), 0, isDest(quest.refID));
+                        }
+                    }
+                }
+                for (const auto& e : snap.entities) {
+                    if (e.subCategory != EntityMarkerSource::SubCategory::DoorLoad || !e.discovered ||
+                        !settings->InspectSubEnabled(e.category, e.subCategory)) continue;
+                    add(Kind::Door, e.formID, e.position, e.position.z, e.destName, 0, isDest(e.formID));
+                }
+                if (locationsValid) {
+                    for (const auto& e : locations->entries) {
+                        add(Kind::Location, e.formID, e.position, f.playerPos.z,
+                            e.undiscovered ? LocalizationManager::Get("Navigation.Undiscovered") : e.name, 0, false);
+                    }
+                }
+                for (const MapMarker* m : CollectVisibleMarkers(f.markers, f.isExterior, f.worldSpaceID, f.cellID,
+                                                                f.playerPos, false)) {
+                    const bool vanilla = m->id == kVanillaDestId;
+                    const RE::FormID id = !vanilla ? m->id : dest.sourceFormID ? dest.sourceFormID : kDestinationFocusId;
+                    add(vanilla ? Kind::Destination : Kind::Pin, id, m->position, f.playerPos.z, ResolveMarkerName(*m),
+                        m->id, m->isDestination);
+                }
+            }
+
+            const auto itemDetail = [&](RE::FormID a_id) -> std::string {
+                if (peopleView) {
+                    const auto ghost = _actorGhosts.find(a_id);
+                    return ghost != _actorGhosts.end() ? AllegianceText(ghost->second.allegiance) : std::string();
+                }
+                const auto entity = std::ranges::find(snap.entities, a_id, &EntityMarkerSource::EntityMarker::formID);
+                return entity != snap.entities.end() ? InspectItemDetail(*entity) : std::string();
+            };
+
+            static RE::FormID current = 0;
+            if (const auto* picked = PickLookAtNearby(items, f.playerPos, f.cameraAngle, current)) {
+                const auto& target = targets[static_cast<std::size_t>(picked - items.data())];
+                const float straight = std::hypot(picked->position.x - f.playerPos.x, picked->position.y - f.playerPos.y);
+                float walk = straight;
+                bool estimate = false;
+                const bool walking = NavRoute::GetWalkingDistance(picked->position, walk, estimate);
+                const std::string distance = (estimate ? "~" : "") +
+                    HoverImageRenderer::FormatMarkerDistance(walking ? walk : straight, settings->navGlanceLabelDistanceUnits);
+                const std::string extra = categoryView ? itemDetail(picked->id) : InspectRouteHint(target.isDestination);
+                dl->PushClipRect(min, max, true);
+                DrawInspectTarget(dl, target, picked->name, extra.empty() ? distance : distance + "   " + extra, min, max, a_alpha);
+                dl->PopClipRect();
+                if (routeRequested && f.inspectHeld) ToggleInspectRoute(target, *picked, f.worldSpaceID, f.cellID);
+            }
+        }
+        perfLaps.Mark("lookSelect");
+
+        const std::string viewTitle = categoryView
+            ? LocalizationManager::Format("Navigation.ViewCount", InspectViewName(_inspectView), countInView(_inspectView))
+            : InspectViewName(_inspectView);
+        const auto* viewSettings = Settings::GetSingleton();
+        const auto hintFor = [&](InspectView a_view, const std::string& a_key) {
+            return a_view == _inspectView || a_key.empty() ? InspectViewHint{} : InspectViewHint{ InspectViewName(a_view), a_key };
+        };
+        const InspectView nextView = viewBeside(_inspectView, 1);
+        const InspectView previousView = viewBeside(_inspectView, -1);
+        const auto nextHint = hintFor(nextView, InspectKeyLabel(viewSettings->navInspectNextCategoryKey,
+            viewSettings->navInspectNextCategoryModifier, viewSettings->controllerInspectNextCategoryButton));
+        auto previousHint = hintFor(previousView, InspectKeyLabel(viewSettings->navInspectPreviousCategoryKey,
+            viewSettings->navInspectPreviousCategoryModifier, viewSettings->controllerInspectPreviousCategoryButton));
+        if (previousView == nextView && !nextHint.name.empty()) previousHint = {};
+        const float headerBottom = DrawInspectViewHeader(dl, viewTitle, previousHint, nextHint, (min.x + max.x) * 0.5f,
+                                                         min.y + UIScale::Px(10.0f), a_alpha);
+        toastTop = headerBottom + UIScale::Px(12.0f);
+    } else {
+        const float unavailableSize = ImGui::GetFont()->LegacySize * UIScale::Font();
         dl->AddText(ImGui::GetFont(), unavailableSize, ImVec2(min.x + UIScale::Px(10.0f), min.y + UIScale::Px(10.0f)),
                     FadeCol(IM_COL32_WHITE, a_alpha), "Local map unavailable (waiting for snapshot)");
     }
 
+    if (gildedFrame) DrawInspectFrame(dl, min, max, panelAlpha);
+
     {
-        const char* keyName =
-            InputHandler::DIKToKeyName(Settings::GetSingleton()->navInspectModeToggleKey);
+        const auto* hintSettings = Settings::GetSingleton();
+        constexpr std::int32_t kNoModifier = 0;
+        const auto labelOrDash = [](std::string a_label) { return a_label.empty() ? std::string("-") : a_label; };
+        const std::string keyName = labelOrDash(InspectKeyLabel(hintSettings->navInspectModeToggleKey, kNoModifier,
+                                                                hintSettings->controllerInspectSwitchViewButton));
         const bool radarOn = _inspectMode.load() == InspectViewMode::Radar;
         // On/Off are separate keys rather than one pattern with two slots: some
         // languages inflect the surrounding words differently for each state.
@@ -3223,9 +4057,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
             radarOn ? "Navigation.RadarModeOn" : "Navigation.RadarModeOff", keyName);
         const char* badge = badgeStr.c_str();
 
-        // Badge honors the global Title Scale, hint below the Body Scale, so
-        // the Appearance sliders drive the overlay text like every other panel.
-        const float badgeSize = ImGui::GetFont()->FontSize * UIScale::Font() * Settings::GetSingleton()->titleScale;
+        const float badgeSize = ImGui::GetFont()->LegacySize * UIScale::Font() * Settings::GetSingleton()->titleScale;
         const ImVec2 pad(UIScale::Px(8.0f), UIScale::Px(4.0f));
         const ImVec2 pos(min.x + UIScale::Px(10.0f), min.y + UIScale::Px(10.0f));
         const ImVec2 sz = ImGui::GetFont()->CalcTextSizeA(badgeSize, FLT_MAX, 0.0f, badge);
@@ -3235,27 +4067,35 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
         dl->AddText(ImGui::GetFont(), badgeSize, pos,
                     FadeCol(radarOn ? MapTheme::kBodyTextHover : MapTheme::kMutedText, a_alpha), badge);
 
-        const char* markKeyName =
-            InputHandler::DIKToKeyName(Settings::GetSingleton()->navQuickMarkKey);
-        const std::string hintStr = LocalizationManager::Format("Navigation.AddMarkerHint", markKeyName);
+        const std::string markKeyName = InspectKeyLabel(hintSettings->navQuickMarkKey, kNoModifier,
+                                                        hintSettings->controllerInspectAddMarkerButton);
+        const std::string hintStr = markKeyName.empty()
+            ? std::string() : LocalizationManager::Format("Navigation.AddMarkerHint", markKeyName);
         const char* hint = hintStr.c_str();
 
-        const float bodySize = ImGui::GetFont()->FontSize * UIScale::Font() * Settings::GetSingleton()->bodyScale;
+        const float bodySize = ImGui::GetFont()->LegacySize * UIScale::Font() * Settings::GetSingleton()->bodyScale;
         const ImVec2 hintPos(pos.x, pos.y + sz.y + pad.y + UIScale::Px(4.0f));
         dl->AddText(ImGui::GetFont(), bodySize, hintPos,
                    FadeCol(MapTheme::kMutedText, a_alpha), hint);
 
-        const ImVec2 hintSize = ImGui::GetFont()->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, hint);
+        float hintHeight = hintStr.empty()
+            ? 0.0f : ImGui::GetFont()->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, hint).y + UIScale::Px(4.0f);
+
+        const std::string zoomHint = radarOn ? InspectZoomHint() : std::string();
+        if (!zoomHint.empty()) {
+            dl->AddText(ImGui::GetFont(), bodySize, ImVec2(hintPos.x, hintPos.y + hintHeight),
+                        FadeCol(MapTheme::kMutedText, a_alpha), zoomHint.c_str());
+            hintHeight += ImGui::GetFont()->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, zoomHint.c_str()).y + UIScale::Px(4.0f);
+        }
 
         if (!f.isExterior && Settings::GetSingleton()->enablePathTracking) {
-            const std::string trackBind = InputHandler::FormatHotkeyWithModifier(
-                Settings::GetSingleton()->pathTrackKey,
-                Settings::GetSingleton()->pathTrackModifier);
+            const std::string trackBind = labelOrDash(InspectKeyLabel(hintSettings->pathTrackKey,
+                hintSettings->pathTrackModifier, hintSettings->controllerInspectPathTrackingButton));
             const bool tracking = PathTracker::GetSingleton()->IsTracking();
             const std::string trackingText = LocalizationManager::Format(
                 tracking ? "PathTracking.LegendOn" : "PathTracking.LegendPaused",
                 trackBind);
-            const ImVec2 trackingPos(hintPos.x, hintPos.y + hintSize.y + UIScale::Px(4.0f));
+            const ImVec2 trackingPos(hintPos.x, hintPos.y + hintHeight);
             const ImU32 trackingColor = tracking
                 ? IM_COL32(100, 255, 100, 255)
                 : IM_COL32(200, 200, 200, 255);
@@ -3267,7 +4107,7 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
     if (!f.locationName.empty()) {
         ImFont* titleFont = FontManager::GetSingleton()->GetHeadingFont();
         if (!titleFont) titleFont = ImGui::GetFont();
-        const float titleSize = titleFont->FontSize * UIScale::Font() *
+        const float titleSize = titleFont->LegacySize * UIScale::Font() *
             std::clamp(Settings::GetSingleton()->titleScale, 0.5f, 3.0f);
         const char* title = f.locationName.c_str();
         const ImVec2 tsz = titleFont->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title);
@@ -3297,20 +4137,18 @@ void MinimapRenderer::DrawInspect(const NavigationFrame& f, float a_alpha) {
             }
             const float toastAlpha = a_alpha * fade;
             const float toastSize =
-                ImGui::GetFont()->FontSize * UIScale::Font() * Settings::GetSingleton()->titleScale * scale;
+                ImGui::GetFont()->LegacySize * UIScale::Font() * Settings::GetSingleton()->titleScale * scale;
             const char* toast = _quickMarkToastText.c_str();
             const ImVec2 tsz = ImGui::GetFont()->CalcTextSizeA(toastSize, FLT_MAX, 0.0f, toast);
             const ImVec2 tpad(UIScale::Px(10.0f), UIScale::Px(5.0f));
-            // Centered on the overlay rect, 16px below its top edge. Recentred
-            // per frame because the pop scale changes the measured width.
-            const ImVec2 tpos((min.x + max.x) * 0.5f - tsz.x * 0.5f, min.y + UIScale::Px(16.0f));
+            const ImVec2 tpos((min.x + max.x) * 0.5f - tsz.x * 0.5f, toastTop);
             dl->AddRectFilled(ImVec2(tpos.x - tpad.x, tpos.y - tpad.y),
                               ImVec2(tpos.x + tsz.x + tpad.x, tpos.y + tsz.y + tpad.y),
                               FadeCol(MapTheme::kPanelBg, toastAlpha), UIScale::Px(MapTheme::kPanelRounding));
             dl->AddRect(ImVec2(tpos.x - tpad.x, tpos.y - tpad.y),
                         ImVec2(tpos.x + tsz.x + tpad.x, tpos.y + tsz.y + tpad.y),
                         FadeCol(MapTheme::kPanelBorder, toastAlpha),
-                        UIScale::Px(MapTheme::kPanelRounding), 0, UIScale::Px(MapTheme::kPanelBorderW));
+                        UIScale::Px(MapTheme::kPanelRounding), UIScale::Px(MapTheme::kPanelBorderW));
             dl->AddText(ImGui::GetFont(), toastSize, tpos,
                         FadeCol(MapTheme::kBodyTextHover, toastAlpha), toast);
         } else {
@@ -3364,6 +4202,7 @@ MinimapRenderer::FrustumRect MinimapRenderer::ComputeInspectFrustum(
         r.centerY = a_playerPos.y;
         r.width = w;
         r.height = w / a_overlayAspect;
+        if (InspectFollowsCamera()) r.width = r.height = TurningCaptureSide(w, a_overlayAspect);
         break;
     }
     case InspectViewMode::Cover:
@@ -3485,15 +4324,14 @@ void MinimapRenderer::RenderOneSnapshot() {
             snapshotFraming = 3;
             fr.width = InspectRadarRange();
             fr.height = fr.width / _overlayAspect.load();
+            if (InspectFollowsCamera()) fr.width = fr.height = TurningCaptureSide(fr.width, _overlayAspect.load());
         } else {
             snapshotFraming = 1;
-            // Glance patch (decision 2): isotropic 16:9, 1.5x pad over 2x range so
-            // the UV-clamp crop in DrawGlance never clips before the next refresh.
-            const float w = std::max(2.0f * Settings::GetSingleton()->navGlanceRangeUnits * 1.5f, 4000.0f);
+            const float w = std::max(2.0f * Settings::GetSingleton()->navGlanceRange(isExterior) * 1.5f, 4000.0f);
             fr.width = w;
             fr.height = w / (1920.0f / 1080.0f);
             if (SharpFramingActive()) {
-                fr.height = 2.0f * (Settings::GetSingleton()->navGlanceRangeUnits + kInspectMoveRefreshDist);
+                fr.height = 2.0f * (Settings::GetSingleton()->navGlanceRange(isExterior) + kInspectMoveRefreshDist);
                 fr.width = fr.height * (1920.0f / 1080.0f);
             }
         }
@@ -3517,7 +4355,7 @@ void MinimapRenderer::RenderOneSnapshot() {
                 cellCenterX, cellCenterY, playerNi, _overlayAspect.load());
         } else {
             snapshotFraming = 1;
-            const float glanceWorldRadius = Settings::GetSingleton()->navGlanceRangeUnits;
+            const float glanceWorldRadius = Settings::GetSingleton()->navGlanceRange(isExterior);
             const float needW = trueExtentX + 2.0f * glanceWorldRadius;
             const float needH = trueExtentY + 2.0f * glanceWorldRadius;
             constexpr float kTexAspect = 1920.0f / 1080.0f;
@@ -3636,7 +4474,7 @@ void MinimapRenderer::RenderOneSnapshot() {
 
     auto* navSettings = Settings::GetSingleton();
     const bool wantGlanceEntities = navSettings->GlanceAnyEntity();
-    const bool wantInspectEntities = navSettings->InspectAnyEntity();
+    const bool wantInspectEntities = navSettings->InspectAnyEntity() || _inspectShown.load();
     if (wantGlanceEntities || wantInspectEntities) {
         const bool needLOS = navSettings->navEntityRequireLOS;
         NavPerf::Laps collectLaps("snapshot", "entityCollect");

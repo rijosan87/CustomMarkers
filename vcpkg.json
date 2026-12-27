@@ -24,5 +24,25 @@
     "directxtex",
     "lunasvg",
     "nlohmann-json"
+  ],
+  "overrides": [
+    { "name": "directxmath", "version": "2025-04-03" },
+    { "name": "directxtk", "version": "2025-10-27" },
+    { "name": "directxtex", "version": "2025-10-27" },
+    { "name": "fmt", "version": "12.1.0" },
+    { "name": "spdlog", "version": "1.16.0" },
+    { "name": "rapidcsv", "version": "8.90" },
+    { "name": "simpleini", "version": "4.25" },
+    { "name": "toml11", "version": "4.4.0" },
+    { "name": "xbyak", "version": "7.28" },
+    { "name": "polyhook2", "version": "2025-06-21" },
+    { "name": "asmjit", "version": "2025-10-13" },
+    { "name": "asmtk", "version": "2022-11-06#1" },
+    { "name": "zydis", "version": "4.1.1#1" },
+    { "name": "zycore", "version": "1.5.2" },
+    { "name": "lunasvg", "version": "3.5.0" },
+    { "name": "plutovg", "version": "1.3.2" },
+    { "name": "freetype", "version": "2.13.3" },
+    { "name": "nlohmann-json", "version": "3.12.0#1" }
   ]
 }

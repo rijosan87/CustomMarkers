@@ -30,7 +30,7 @@ namespace LootBeamDesigns {
                                          base.y + std::sin(angle) * ry);
                 }
                 dl->AddPolyline(ringPts, kRingPts, MapDraw::WithAlpha(col, alpha * a_context.groundGlow),
-                                ImDrawFlags_Closed, thickness);
+                                thickness, ImDrawFlags_Closed);
             };
             drawStrokedRing(UIScale::Px(8.0f), UIScale::Px(3.0f),
                             MapDraw::WithAlpha(a_context.core, 0.85f), UIScale::Px(1.5f));

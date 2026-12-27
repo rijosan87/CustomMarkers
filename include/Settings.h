@@ -60,44 +60,101 @@ public:
     // World-map list panel (hotkey C). Drawn hand-rolled in
     // MapMarkerRenderer::DrawListPanel(); these replace the former literals.
     std::int32_t listPanelWidth = 275;   // panel width in px
-    bool listPanelVisible = true;
     bool listPanelEnabled = true;
+    enum class ListOnOpen : std::int32_t { Disc = 0, Minimal = 1, Expanded = 2 };
+    std::int32_t listPanelOnOpen = 0;
+    float panelOpenDelay = 0.5f;
     // Top-left screen position. -1 = unset, fall back to old top-right anchor.
     // Hand-drawn panel has no ImGui window, so drag is tracked off MenuCursor.
     std::int32_t listPanelPosX = 1530;
-    std::int32_t listPanelPosY = 60;
+    std::int32_t listPanelPosY = 115;
     // Overview-tab sub-block toggles. All three live on the Overview tab; off also
     // skips that block's per-frame Refresh(), not just its draw.
     bool         listShowOverview     = true;
     bool         listShowActiveQuests = true;
     bool         listShowCompanions   = true;
+    bool         listShowHolds        = true;
+    bool         holdRegionsEnabled   = true;
+    bool         holdShowOnFlatMaps   = false;
+    std::int32_t holdColourStyle      = 1;
+    std::int32_t holdTintStrength     = 22;
+    std::int32_t holdAreaStrength     = 0;
+    std::int32_t holdBorders          = 1;
+    std::int32_t holdBorderWidth      = 2;
+    std::int32_t holdBorderStyle      = 1;
+    std::int32_t holdShowNames        = 1;
+    std::int32_t statCardMode         = 2;
+    bool HoverMinimalAtPin() const { return statCardMode == 1; }
+    std::int32_t minimalBgR = 18,      minimalBgG = 16,      minimalBgB = 12,      minimalBgA = 0;
+    std::int32_t minimalBorderR = 140, minimalBorderG = 115, minimalBorderB = 65,  minimalBorderA = 0;
+    std::int32_t minimalTextR = 255,   minimalTextG = 220,   minimalTextB = 140,   minimalTextA = 255;
+    bool cardCustomColors = false;
+    std::int32_t cardBgR = 18, cardBgG = 16, cardBgB = 12, cardBgA = 255;
+    std::int32_t cardTitleR = 255, cardTitleG = 220, cardTitleB = 140;
+    std::int32_t cardBodyR = 236, cardBodyG = 210, cardBodyB = 160;
+    std::int32_t cardBorderR = 255, cardBorderG = 220, cardBorderB = 140, cardBorderA = 255;
+    std::int32_t cardIconTintR = 255, cardIconTintG = 255, cardIconTintB = 255, cardIconTintA = 255;
+    ImU32 CardBgCol()     const { return cardCustomColors ? IM_COL32(cardBgR, cardBgG, cardBgB, cardBgA) : BgCol(); }
+    ImU32 CardTitleCol()  const { return cardCustomColors ? IM_COL32(cardTitleR, cardTitleG, cardTitleB, 255) : TitleCol(); }
+    ImU32 CardBodyCol()   const { return cardCustomColors ? IM_COL32(cardBodyR, cardBodyG, cardBodyB, 255) : BodyCol(); }
+    ImU32 CardBorderCol() const { return cardCustomColors ? IM_COL32(cardBorderR, cardBorderG, cardBorderB, cardBorderA) : IM_COL32(255, 220, 140, 255); }
+    ImU32 CardIconTint()  const { return cardCustomColors ? IM_COL32(cardIconTintR, cardIconTintG, cardIconTintB, cardIconTintA) : IM_COL32_WHITE; }
+    std::int32_t holdBannerOffsetX    = 0;
+    std::int32_t holdBannerOffsetY    = 0;
+    bool         holdBannerEnabled    = true;
+    bool         holdHeaderIcons      = true;
+    std::int32_t holdHeaderIconPct    = 100;
+    std::int32_t holdHeaderIconR = 255, holdHeaderIconG = 255, holdHeaderIconB = 255, holdHeaderIconA = 255;
+    bool         holdHeaderIcon3D = false;
+    bool         holdHeaderIconShadow = false;
+    bool         holdHeaderIconGlow = false;
+    bool         holdHeaderIconGloss = false;
+    bool         holdBannerCustomColor = false;
+    std::int32_t holdBannerBgR = 18, holdBannerBgG = 16, holdBannerBgB = 12, holdBannerBgA = 235;
     std::int32_t listActiveTab            = 0;
     std::int32_t listPanelMinHeightPct    = 35;   // % of screen height
     std::int32_t listPanelMaxHeightPct    = 70;   // % of screen height
 
-    bool         listPanelUseCustomBg = false;
-    std::int32_t listPanelBgIndex     = 6;
-    enum class LegendBg : std::int32_t { Global = 0, OwnColor, Image, None };
-    std::int32_t legendBgMode         = 0;
-    std::int32_t legendBgIndex        = 6;
-    std::int32_t legendBgR = 18, legendBgG = 16, legendBgB = 12, legendBgA = 255;
-    std::int32_t legendBorderR = 140, legendBorderG = 115, legendBorderB = 65, legendBorderA = 255;
+    enum class PanelBg : std::int32_t { Color = 0, Image, Gilded };
+    enum class CollapsedStyle : std::int32_t { Default = 0, Banner };
+    std::int32_t panelBgMode         = 2;
+    std::int32_t panelBgIndex        = 6;
+    std::int32_t panelBgR = 18, panelBgG = 16, panelBgB = 12, panelBgA = 255;
+    std::int32_t panelBorderR = 140, panelBorderG = 115, panelBorderB = 65, panelBorderA = 255;
+    std::int32_t panelCollapsedStyle = 1;
+    bool panelCustomColors = false;
+    std::int32_t panelTitleR = 255, panelTitleG = 220, panelTitleB = 140;
+    std::int32_t panelBodyR = 236, panelBodyG = 210, panelBodyB = 160;
+    std::int32_t panelIconTintR = 215, panelIconTintG = 185, panelIconTintB = 110, panelIconTintA = 255;
+    bool  PanelGilded() const { return panelBgMode == static_cast<std::int32_t>(PanelBg::Gilded); }
+    bool  PanelOwnColors() const {
+        return panelCustomColors && (PanelGilded() || panelBgMode == static_cast<std::int32_t>(PanelBg::Color));
+    }
+    ImU32 PanelGoldCol() const {
+        return PanelOwnColors() ? IM_COL32(panelBorderR, panelBorderG, panelBorderB, panelBorderA) : IM_COL32(255, 220, 140, 255);
+    }
+    ImU32 PanelTitleCol() const { return PanelOwnColors() ? IM_COL32(panelTitleR, panelTitleG, panelTitleB, 255) : TitleCol(); }
+    ImU32 PanelBodyCol()  const { return PanelOwnColors() ? IM_COL32(panelBodyR, panelBodyG, panelBodyB, 255) : BodyCol(); }
+    ImU32 PanelBodyColHover() const {
+        if (!PanelOwnColors()) return BodyColHover();
+        auto up = [](int c) { return c + (255 - c) * 25 / 100; };
+        return IM_COL32(up(panelBodyR), up(panelBodyG), up(panelBodyB), 255);
+    }
     bool         legendIconDiscs      = false;
     std::int32_t legendDiscR = 20, legendDiscG = 17, legendDiscB = 13, legendDiscA = 235;
     std::int32_t legendRingR = 138, legendRingG = 115, legendRingB = 71, legendRingA = 255;
+    bool         legendIcon3D     = false;
+    bool         legendIconShadow = false;
+    bool         legendIconGlow   = false;
+    bool         legendIconGloss  = false;
     std::int32_t legendIconSizePct = 100;
-    std::int32_t legendTextR = 236, legendTextG = 210, legendTextB = 160;
-    ImU32 LegendTextCol() const { return IM_COL32(legendTextR, legendTextG, legendTextB, 255); }
-    ImU32 LegendTextColHover() const {
-        auto up = [](int c) { return c + (255 - c) * 25 / 100; };
-        return IM_COL32(up(legendTextR), up(legendTextG), up(legendTextB), 255);
-    }
 
     // Map Filters window (real ImGui window). -1 = unset, ImGui picks default.
     bool         showFilterPanel = true;
     std::int32_t filterPosX = 120;
-    std::int32_t filterPosY = 45;
-    bool         filterCollapsed = true;
+    std::int32_t filterPosY = 80;
+    enum class LegendOnOpen : std::int32_t { Disc = 0, Strip = 1, Expanded = 2 };
+    std::int32_t legendOnOpen = 1;
 
     bool         localLegendAllies = true;
     bool         localLegendHostiles = true;
@@ -186,10 +243,6 @@ public:
     std::int32_t statCardOffsetX = 20;
     std::int32_t statCardOffsetY = 0;
     std::int32_t markerHoverRange = 50;
-
-    // Controls the Type, Hold, Bounty, and Cleared rows on vanilla marker hovers.
-    // The marker name, note, and image remain independent.
-    bool         statCardShowDetails = true;
     // Per-row toggles under Show Meta; statCardShowDetails is the master.
     bool         statCardShowType       = true;
     bool         statCardShowHold       = true;
@@ -212,7 +265,7 @@ public:
 
     std::int32_t bgColorR = 18, bgColorG = 16, bgColorB = 12, bgColorA = 255;
 
-    std::int32_t borderColorR = 140, borderColorG = 115, borderColorB = 65, borderColorA = 255;
+    std::int32_t borderColorR = 140, borderColorG = 115, borderColorB = 65, borderColorA = 16;
 
     std::int32_t highlightColorR = 140, highlightColorG = 115, highlightColorB = 65, highlightColorA = 55;
     std::int32_t tabColorR = 140, tabColorG = 115, tabColorB = 65, tabColorA = 90;
@@ -240,7 +293,7 @@ public:
     bool navInspectExteriorVisible = true;
     std::int32_t navInspectKey        = 0x31;  // N
     std::int32_t navInspectModifier   = 0;
-    std::int32_t navInspectActivation = 0;     // 0 = Hold, 1 = Toggle
+    std::int32_t navInspectActivation = 1;
     // defaults land the disc top-right on a 1920x1080 display.
     int navGlancePosX = 1594;
     int navGlancePosY = 65;
@@ -249,19 +302,23 @@ public:
     int navGlanceOrientation = 1;  // 0 = Fixed North, 1 = Follow Camera
     // N/E/S/W drawn just outside the rim; they follow the same rotation as the glyphs.
     bool navGlanceShowCardinals = true;
+    enum GlanceLayout : int { kLayoutClassic, kLayoutRing, kLayoutCount };
+    void ApplyGlanceLayout(int a_layout);
+    int MatchingGlanceLayout() const;
     int navGlanceCardinalOffset = -24;
-    int navGlanceRimIconOffset = 4;
+    int navGlanceRimIconOffset = -9;
     bool navGlanceRimBand = false;
+    bool navGlanceGilded = true;
     // Radar's own border, independent of the global panel border. Default matches that border's default.
     std::int32_t navGlanceBorderR = 140, navGlanceBorderG = 115;
     std::int32_t navGlanceBorderB = 65, navGlanceBorderA = 255;
     std::int32_t navGlanceRimBandR = 10, navGlanceRimBandG = 12;
     std::int32_t navGlanceRimBandB = 14, navGlanceRimBandA = 200;
-    // Inner track for enemy dots and threat arcs. Px, positive = outward.
-    int navGlanceHostileTrackOffset = 6;
+    int navGlanceHostileTrackOffset = -8;
     // Location name under the radar, same source and style as the Inspect title.
     bool navGlanceShowLabel = true;
-    float navGlanceLabelScale = 0.55f;
+    float navGlanceLabelScale = 0.8f;
+    bool navGlanceLabelGilded = true;
     std::int32_t navGlanceLabelColorR = 255, navGlanceLabelColorG = 220, navGlanceLabelColorB = 140;
     bool navGlanceLabelShowDistance = true;
     bool navGlanceLabelShowIcon = true;
@@ -274,11 +331,21 @@ public:
     std::int32_t navInspectModeToggleKey      = 0x13;  // R
     std::int32_t navInspectModeToggleModifier = 0;
     int navInspectDefaultMode = 0;                     // 0 = Cell, 1 = Radar
+    bool navInspectGilded = true;
+    int navInspectOrientation = 1;
     float navInspectRadarRangeUnits = 3000.0f;       // Radar frustum width, world units
     float navInspectOpacity = 1.0f;
 
     std::int32_t navQuickMarkKey      = 0x21;  // F
     std::int32_t navQuickMarkModifier = 0;
+
+    std::int32_t navInspectRouteKey      = 0x22;
+    std::int32_t navInspectRouteModifier = 0;
+
+    std::int32_t navInspectNextCategoryKey          = 0x2F;
+    std::int32_t navInspectNextCategoryModifier     = 0;
+    std::int32_t navInspectPreviousCategoryKey      = 0x2E;
+    std::int32_t navInspectPreviousCategoryModifier = 0;
 
     std::int32_t navGlanceToggleKey       = -1;
     std::int32_t navGlanceToggleModifier  = 0;
@@ -290,12 +357,23 @@ public:
     std::int32_t controllerInspectAddMarkerButton    = 276;  // A / Cross
     std::int32_t controllerInspectSwitchViewButton   = 279;  // Y / Triangle
     std::int32_t controllerInspectPathTrackingButton = 278;  // X / Square
+    std::int32_t controllerInspectRouteButton        = 273;
+    std::int32_t controllerInspectNextCategoryButton     = 269;
+    std::int32_t controllerInspectPreviousCategoryButton = 268;
+    std::int32_t controllerInspectZoomInButton           = 266;
+    std::int32_t controllerInspectZoomOutButton          = 267;
+    std::int32_t controllerTakePictureButton  = -1;
+    std::int32_t controllerTakePictureGesture = 2;
 
     bool         lookPinEnabled  = true;
     std::int32_t lookPinKey      = 0x31;  // N
     std::int32_t lookPinModifier = 2;     // Ctrl
 
     float navGlanceRangeUnits = 2000.0f;
+    float navGlanceRangeIndoorUnits = 2000.0f;
+    float navGlanceRange(bool a_exterior) const {
+        return a_exterior ? navGlanceRangeUnits : navGlanceRangeIndoorUnits;
+    }
 
     bool  navFloorSlice = false;
     float navFloorSliceAboveUnits = 250.0f;
@@ -309,20 +387,20 @@ public:
     bool navGlanceEntContCoffin     = false;
     bool navGlanceEntContStrongbox  = true;
     bool navGlanceEntContOther      = true;
-    bool navGlanceEntLootWeapon     = true;
+    bool navGlanceEntLootWeapon     = false;
     // Matches LootWeapon's default so splitting ammo off leaves radar behaviour
     // exactly as it was; the split exists for the loot beams, not the radar.
     bool navGlanceEntLootAmmo       = false;
-    bool navGlanceEntLootArmor      = true;
+    bool navGlanceEntLootArmor      = false;
     bool navGlanceEntLootGold       = true;
     bool navGlanceEntLootKey        = true;
     bool navGlanceEntLootPotion     = true;
     bool navGlanceEntLootFood       = false;
     bool navGlanceEntLootDrink      = false;
-    bool navGlanceEntLootBook       = true;
+    bool navGlanceEntLootBook       = false;
     bool navGlanceEntLootSoulGem    = true;
     bool navGlanceEntLootScroll     = true;
-    bool navGlanceEntOreVein        = true;
+    bool navGlanceEntOreVein        = false;
     bool navGlanceEntCorpseHumanoid = true;
     bool navGlanceEntCorpseCreature = true;
     bool navGlanceEntDoorLoad       = true;
@@ -514,8 +592,8 @@ public:
     // World map markers on the Mini Radar rim.
     bool navRimMarkersEnabled = true;
     bool navRimMarkersHideInCombat = true;
-    bool navHideCompass = false;
-    bool navHideCNOQuestList = false;
+    bool navHideCompass = true;
+    bool navHideCNOQuestList = true;
     bool navShareDestination = false;
     float navRimMarkerRange = 21000.0f;
     std::int32_t navMaxRimMarkers = 15;
@@ -546,6 +624,7 @@ public:
 
     bool         hudMarkerLog = false;
     bool         rimMarkerLog = false;
+    bool         snapshotLog = false;
 
     bool         navRouteLog = false;
 
@@ -553,6 +632,8 @@ public:
     bool         lootBeamPerfLog = false;
 
     bool         mapStatsLog = false;
+
+    bool         holdAreaLog = false;
 
     bool         questRowLog = false;
 
@@ -691,6 +772,12 @@ public:
     bool  markerImageEnabled  = true;
     int   markerImageMinWidth = 260;
     float markerImageAlpha    = 1.0f;
+    float markerImageFadeHeight   = 0.20f;
+    float markerImageFadeStrength = 0.70f;
+
+    bool         autoPictures        = true;
+    std::int32_t takePictureKey      = 0;
+    std::int32_t takePictureModifier = 0;
 
     ImU32 FavBadgeCol()  const { return IM_COL32(favBadgeColorR, favBadgeColorG, favBadgeColorB, favBadgeColorA); }
     ImU32 NoteBadgeCol() const { return IM_COL32(noteBadgeColorR, noteBadgeColorG, noteBadgeColorB, noteBadgeColorA); }
