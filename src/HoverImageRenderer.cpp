@@ -1276,7 +1276,7 @@ namespace {
             b.rows.push_back({ LocalizationManager::Get("StatCard.Cleared"), LocalizationManager::Get("StatCard.ClearedYes") });
         }
         if (a_showDetails && s.danger.min > 0) {
-            StatRow row{ LocalizationManager::Get("StatCard.Enemies"), DangerText(s.danger) };
+            StatRow row{ LocalizationManager::Get("StatCard.Danger"), DangerText(s.danger) };
             row.dangerTier = DungeonDanger::Tier(s.danger);
             b.rows.push_back(std::move(row));
         }
