@@ -488,8 +488,9 @@ namespace {
 
     float SmoothstepLocal(float t) { return t * t * (3.0f - 2.0f * t); }
 
-    // Player arrow from Icons\player_arrow.svg; falls back to the drawn quad if missing.
-    void DrawPlayerArrow(ImDrawList* dl, ImVec2 center, float angle, float retraceT, float a_alpha) {
+    constexpr float kDefaultPlayerArrowSize = 26.0f;
+    void DrawPlayerArrow(ImDrawList* dl, ImVec2 center, float angle, float retraceT, float a_alpha,
+                         float a_size = kDefaultPlayerArrowSize) {
         const float c = std::cos(angle);
         const float s = std::sin(angle);
         const ImVec2 forward(s, -c);
@@ -497,7 +498,7 @@ namespace {
         const ImU32 fill = MapDraw::LerpColor(IM_COL32(255, 255, 255, 255), MapTheme::kRetraceArrow, retraceT);
 
         if (auto* srv = TextureManager::GetIconByName("player_arrow")) {
-            const float half = UIScale::Px(13.0f);
+            const float half = UIScale::Px(a_size * 0.5f);
             srv = TextureManager::GetIconAtPixelSize(srv, static_cast<int>(half * 2.0f));
             auto corner = [&](float fx, float rx) {
                 return ImVec2(center.x + forward.x * fx + right.x * rx, center.y + forward.y * fx + right.y * rx);
@@ -508,10 +509,11 @@ namespace {
             return;
         }
 
-        const float arrF12 = UIScale::Px(12.0f);
-        const float arrF10 = UIScale::Px(10.0f);
-        const float arrR8  = UIScale::Px(8.0f);
-        const float arrF4  = UIScale::Px(4.0f);
+        const float sizeRatio = a_size / kDefaultPlayerArrowSize;
+        const float arrF12 = UIScale::Px(12.0f * sizeRatio);
+        const float arrF10 = UIScale::Px(10.0f * sizeRatio);
+        const float arrR8  = UIScale::Px(8.0f * sizeRatio);
+        const float arrF4  = UIScale::Px(4.0f * sizeRatio);
         ImVec2 p1(center.x + forward.x * arrF12, center.y + forward.y * arrF12);
         ImVec2 p2(center.x - forward.x * arrF10 - right.x * arrR8, center.y - forward.y * arrF10 - right.y * arrR8);
         ImVec2 p3(center.x - forward.x * arrF4, center.y - forward.y * arrF4);
@@ -3389,8 +3391,8 @@ void MinimapRenderer::DrawGlance(const NavigationFrame& f, float a_alpha) {
     const float arrowAngle = followCamera
         ? f.playerAngle - f.cameraAngle
         : f.playerAngle - glanceNorthRot;
-    // Yellow while retracing already-tracked ground (_retraceFade ramped in Draw()).
-    DrawPlayerArrow(dl, center, arrowAngle, SmoothstepLocal(_retraceFade), a_alpha);
+    DrawPlayerArrow(dl, center, arrowAngle, SmoothstepLocal(_retraceFade), a_alpha,
+                    static_cast<float>(settings->navGlancePlayerArrowSize));
 
     perfLaps.Mark("coneArrow");
     const bool showDistance = followCamera && look && !focusDistance.empty();
@@ -4289,6 +4291,8 @@ void MinimapRenderer::RenderOneSnapshot() {
     const float cellCenterX = (boundsMax[0] + boundsMin[0]) * 0.5f;
     const float cellCenterY = (boundsMax[1] + boundsMin[1]) * 0.5f;
 
+    float floorCutZ = std::numeric_limits<float>::max();
+
     if (isInterior) {
         const float pad = 2000.0f;
         float paddedMax[3] = { boundsMax[0] + pad, boundsMax[1] + pad, boundsMax[2] };
@@ -4302,6 +4306,7 @@ void MinimapRenderer::RenderOneSnapshot() {
             const bool applied = cutZ < roomTopZ && cutZ > boundsMin[2];
             if (applied) {
                 paddedMax[2] = cutZ - liftZ;
+                floorCutZ = cutZ;
             }
             if (settings->minimapSnapshotLog) {
                 SKSE::log::info("MinimapSnapshot: floor slice playerZ={:.1f} cutZ={:.1f} roomZ=({:.1f},{:.1f}) liftZ={:.1f} applied={}",
@@ -4486,6 +4491,13 @@ void MinimapRenderer::RenderOneSnapshot() {
             snap.entities = EntityMarkerSource::Collect(
                 parentCell, snap.playerPos,
                 EntityMarkerSource::kEntityRevealRadius, needLOS);
+            const auto hidden = std::erase_if(snap.entities, [&](const auto& e) {
+                return EntityMarkerSource::IsAboveFloorCut(e, floorCutZ);
+            });
+            if (navSettings->minimapSnapshotLog) {
+                SKSE::log::info("MinimapSnapshot: floor slice hid {} of {} entities", hidden,
+                                hidden + snap.entities.size());
+            }
         }
         NavPerf::Count("entitiesCollected", static_cast<int>(snap.entities.size()));
 

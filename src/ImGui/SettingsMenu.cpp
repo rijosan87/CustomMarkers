@@ -1069,6 +1069,7 @@ namespace SettingsMenu {
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionIcons").c_str());
             const bool pinSizeChanged = ImGui::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##glance").c_str(), &settings->navGlancePinSize, 6, 24);
             ImGui::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##glance").c_str(), &settings->navGlanceActorDotSize, 2, 16);
+            ImGui::SliderInt(LocalizationManager::Get("Settings.PlayerArrowSize").c_str(), &settings->navGlancePlayerArrowSize, 10, 48);
             if (pinSizeChanged && radarLayout >= 0) settings->ApplyGlanceLayout(radarLayout);
             ImGui::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##glance").c_str(), &settings->navGlanceEntityIconSize, 12, 48);
             ImGui::BeginDisabled(!settings->navDoorDestinationIcons);

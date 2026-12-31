@@ -89,5 +89,7 @@ namespace EntityMarkerSource {
     // returns nullptr or the subcategory-specific PNG failed to load.
     const char* CategoryIconName(Category a_cat);
 
+    bool IsAboveFloorCut(const EntityMarker& a_marker, float a_cutZ);
+
     void ClearDiscovered();
 }

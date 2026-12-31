@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -188,13 +189,14 @@ namespace {
         g_entityCache.clear();
     }
 
-    void ProjectEntities(RE::NiCamera* a_cam) {
+    void ProjectEntities(RE::NiCamera* a_cam, float a_floorCutZ) {
         auto& camData  = a_cam->GetRuntimeData();
         auto& camData2 = a_cam->GetRuntimeData2();
         std::vector<CachedEntity> next;
         next.reserve(g_scan.entities.size() + g_scan.actors.size());
         for (const auto& e : g_scan.entities) {
             if (!e.discovered) continue;
+            if (EntityMarkerSource::IsAboveFloorCut(e, a_floorCutZ)) continue;
             float sx, sy, sz;
             if (!RE::NiCamera::WorldPtToScreenPt3(camData.worldToCam, camData2.port, e.position, sx, sy, sz, 1e-5f) ||
                 !MapDraw::ProjectionDepthValid(sz)) continue;
@@ -305,7 +307,9 @@ namespace {
             }
         }
 
-        ProjectEntities(niCam);
+        const auto* mapCamera = reinterpret_cast<const RE::LocalMapCamera*>(lmBase + kLocalMapCameraOffset);
+        const bool indoors = currentCell != 0 && currentWorld == 0;
+        ProjectEntities(niCam, indoors ? mapCamera->maxExtent.z : std::numeric_limits<float>::max());
 
         std::lock_guard<std::mutex> lock(g_cacheMutex);
         g_cache = std::move(next);

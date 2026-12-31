@@ -6,6 +6,7 @@
 
 #include "EntityMarkerSource.h"
 #include "MenuUtils.h"
+#include "NavPerf.h"
 #include "BeastForm.h"
 #include "PartySheetState.h"
 #include "Settings.h"
@@ -41,6 +42,9 @@ namespace {
 
     using Clock = std::chrono::steady_clock;
     constexpr float kFreshKillDelaySeconds = 5.0f;
+    constexpr float kChangedHolderSeconds = 0.25f;
+    std::mutex g_changedHoldersMutex;
+    std::unordered_map<RE::FormID, Clock::time_point> g_changedHolders;
     std::mutex g_freshKillMutex;
     std::unordered_map<RE::FormID, Clock::time_point> g_freshKills;
 
@@ -500,6 +504,9 @@ namespace {
     constexpr float kActivationFadeOutSecs = 0.18f;
     constexpr float kActivationFadeInSecs  = 0.28f;
     constexpr float kAdmissionRevealSecs   = 0.36f;
+    constexpr float kSlotFadeSecs          = 0.20f;
+
+    constexpr std::size_t kMaxBeamsOnScreen = 24;
 
     struct LootOcclusionState {
         float  blocked  = 0.0f; // 0 = fully visible, 1 = fully blocked (eased per frame)
@@ -508,6 +515,10 @@ namespace {
         bool   seeded   = false;
         float  activationVisible = 1.0f;
         float  admissionProgress = 0.0f;
+        bool   hasSlot     = false;
+        bool   inView      = false;
+        bool   enteredView = false;
+        float  slotVisible = 0.0f;
     };
     std::unordered_map<RE::FormID, LootOcclusionState> g_occlusion;
 
@@ -737,7 +748,18 @@ namespace {
         }
     }
 
-    bool IsStillLootable(const CachedBeam& a_beam) {
+    std::unordered_set<RE::FormID> TakeChangedHolders() {
+        std::unordered_set<RE::FormID> changed;
+        const auto now = Clock::now();
+        std::scoped_lock lock(g_changedHoldersMutex);
+        std::erase_if(g_changedHolders, [&](const auto& pair) {
+            return std::chrono::duration<float>(now - pair.second).count() > kChangedHolderSeconds;
+        });
+        for (const auto& [id, changedAt] : g_changedHolders) changed.insert(id);
+        return changed;
+    }
+
+    bool IsStillLootable(const CachedBeam& a_beam, const std::unordered_set<RE::FormID>& a_changedHolders) {
         auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_beam.formID);
         if (!ref) return false;
         if (ref->IsDisabled() || ref->IsMarkedForDeletion() || ref->IsDeleted()) return false;
@@ -750,11 +772,73 @@ namespace {
         if (a_beam.subCategory == EntityMarkerSource::SubCategory::LootOreVein && ref->IsDestroyed()) return false;
 
         using Cat = EntityMarkerSource::Category;
-        if ((a_beam.category == Cat::Container || a_beam.category == Cat::Corpse) &&
-            !HasActualLoot(*ref)) {
-            return false;
+        const bool isHolder = a_beam.category == Cat::Container || a_beam.category == Cat::Corpse;
+        if (!isHolder) return true;
+        const bool recheck = !a_changedHolders.empty() &&
+                             a_changedHolders.contains(GetLootHolderID(a_beam.formID));
+        return !recheck || HasActualLoot(*ref);
         }
-        return true;
+
+    RE::NiPoint3 BeamBase(const CachedBeam& a_beam) {
+        if (a_beam.category == EntityMarkerSource::Category::LooseLoot) {
+            if (const auto it = g_renderModelAnchors.find(a_beam.formID); it != g_renderModelAnchors.end()) {
+                return it->second;
+            }
+        }
+        return a_beam.position;
+    }
+
+    bool IsBeamOnScreen(RE::NiCamera* a_cam, const CachedBeam& a_beam, float a_length, const ImVec2& a_disp) {
+        const RE::NiPoint3 base = BeamBase(a_beam);
+        const RE::NiPoint3 top{ base.x, base.y, base.z + a_length };
+        ImVec2 baseScr, topScr;
+        bool baseInFront = false, topInFront = false;
+        if (!MapDraw::ProjectWorldPoint(a_cam, base, baseScr, baseInFront) || !baseInFront) return false;
+        if (!MapDraw::ProjectWorldPoint(a_cam, top, topScr, topInFront) || !topInFront) return false;
+        float segT0 = 0.0f, segT1 = 1.0f;
+        const float edgePad = UIScale::Px(kPad);
+        return MapDraw::SegmentInRect(baseScr, topScr, edgePad, edgePad,
+                                      a_disp.x - edgePad, a_disp.y - edgePad, segT0, segT1);
+    }
+
+    bool IsFullyBlocked(const LootOcclusionState& a_state) {
+        return a_state.seeded && a_state.target >= 1.0f && a_state.blocked >= 0.99f;
+    }
+
+    std::vector<std::size_t> AssignBeamSlots(RE::NiCamera* a_cam, const RE::NiPoint3& a_playerPos,
+                                             float a_length, const ImVec2& a_disp, bool a_occlusion) {
+        std::vector<std::pair<float, std::size_t>> inView;
+        inView.reserve(g_beams.size());
+        for (std::size_t i = 0; i < g_beams.size(); ++i) {
+            const auto& beam = g_beams[i];
+            auto& state = g_occlusion[beam.formID];
+            state.hasSlot = false;
+            const bool wasInView = state.inView;
+            state.inView = IsBeamOnScreen(a_cam, beam, a_length, a_disp);
+            state.enteredView = state.inView && !wasInView;
+            if (!state.inView) continue;
+            const float dx = beam.position.x - a_playerPos.x;
+            const float dy = beam.position.y - a_playerPos.y;
+            inView.emplace_back(beam.dropped ? -1.0f : dx * dx + dy * dy, i);
+        }
+        std::ranges::sort(inView);
+
+        std::vector<std::size_t> toProbe;
+        std::size_t shown = 0;
+        for (const auto& [distance, index] : inView) {
+            auto& state = g_occlusion[g_beams[index].formID];
+            if (shown < kMaxBeamsOnScreen) {
+                toProbe.push_back(index);
+                if (!a_occlusion || !IsFullyBlocked(state)) {
+                    state.hasSlot = true;
+                    ++shown;
+                }
+            }
+            if (state.enteredView) state.slotVisible = state.hasSlot ? 1.0f : 0.0f;
+        }
+        NavPerf::Count("beamsInView", static_cast<int>(inView.size()));
+        NavPerf::Count("beamsShown", static_cast<int>(shown));
+        return toProbe;
     }
 
 }
@@ -785,11 +869,15 @@ void LootBeamRenderer::ClearLootedHolders() {
         std::scoped_lock lock(g_lootedHoldersMutex);
         g_lootedHolders.clear();
     }
+    {
     // Same load/new-game lifetime. Dropped refs are dynamic forms and their
     // FormIDs mean nothing in another save.
     std::scoped_lock lock(g_droppedWeaponsMutex);
     g_droppedWeapons.clear();
     g_pendingDrops.clear();
+    }
+    std::scoped_lock lock(g_changedHoldersMutex);
+    g_changedHolders.clear();
 }
 
 void LootBeamRenderer::ClearInspectedHolders() {
@@ -892,6 +980,11 @@ RE::BSEventNotifyControl LootBeamRenderer::ProcessEvent(
     auto* player = RE::PlayerCharacter::GetSingleton();
     if (!player) return RE::BSEventNotifyControl::kContinue;
     const RE::FormID playerID = player->GetFormID();
+
+    if (a_event->oldContainer != 0 && a_event->oldContainer != playerID) {
+        std::scoped_lock lock(g_changedHoldersMutex);
+        g_changedHolders[a_event->oldContainer] = Clock::now();
+    }
 
     if (a_event->oldContainer == playerID && a_event->newContainer == 0) {
         auto* item = RE::TESForm::LookupByID(a_event->baseObj);
@@ -1041,6 +1134,7 @@ void LootBeamRenderer::Draw() {
     std::size_t discoveryRaysThisFrame = 0;
 
     static bool s_logDrawPass = false;
+    NavPerf::Laps beamLaps("beams", "draw");
     ConsumeModelAnchors();
     if (ShouldCollect(cellID, worldID)) {
         if (g_lastCellID != cellID || g_lastWorldID != worldID) {
@@ -1093,12 +1187,15 @@ void LootBeamRenderer::Draw() {
         s_logDrawPass   = perfLog;
     }
 
+    beamLaps.Mark("collect");
+
     const bool perfLog = settings && settings->lootBeamPerfLog;
     // Combat can start mid-cadence; drop normal beams this frame, not next collect.
     if (!collectNormal) {
         std::erase_if(g_beams, [](const CachedBeam& a_beam) { return !a_beam.dropped; });
     }
     MergeDroppedWeapons(parentCell, isExterior, perfLog);
+    const auto changedHolders = TakeChangedHolders();
     std::erase_if(g_beams, [&](const CachedBeam& a_beam) {
         if (a_beam.category == EntityMarkerSource::Category::Corpse) {
             float remainingSeconds = 0.0f;
@@ -1130,13 +1227,14 @@ void LootBeamRenderer::Draw() {
             }
             return true;
         }
-        if (IsStillLootable(a_beam)) return false;
+        if (IsStillLootable(a_beam, changedHolders)) return false;
         g_occlusion.erase(a_beam.formID);
         if (perfLog) {
             SKSE::log::info("LootBeam PRUNE [EMPTY/INVALID]: formID={:08X}", a_beam.formID);
         }
         return true;
     });
+    beamLaps.Mark("lootCheck");
 
     if (g_beams.empty()) return;
 
@@ -1171,16 +1269,22 @@ void LootBeamRenderer::Draw() {
     const bool perfFrameLog = settings->lootBeamPerfLog;
     auto tDraw0 = std::chrono::steady_clock::now();
 
+    const auto design = static_cast<LootBeamDesigns::Design>(
+        std::clamp(settings->lootBeamDesign, 0, 1));
+    const float fullLength = settings->lootBeamLengthUnits * LootBeamDesigns::LengthScale(design);
+    const auto toProbe = AssignBeamSlots(cam, playerPos, fullLength, disp, settings->lootBeamOcclusion);
+    beamLaps.Mark("slots");
+
     std::size_t raysCastThisFrame = 0;
     static std::size_t s_occlusionCursor = 0;
     const std::size_t occlusionRayBudget =
         kMaxLootBeamRaysPerFrame - (std::min)(discoveryRaysThisFrame, kMaxLootBeamRaysPerFrame);
 
-    const std::size_t numBeams = g_beams.size();
+    const std::size_t numBeams = toProbe.size();
     if (numBeams > 0 && settings->lootBeamOcclusion) {
         if (s_occlusionCursor >= numBeams) s_occlusionCursor = 0;
         for (std::size_t i = 0; i < numBeams && raysCastThisFrame < occlusionRayBudget; ++i) {
-            const std::size_t idx = (s_occlusionCursor + i) % numBeams;
+            const std::size_t idx = toProbe[(s_occlusionCursor + i) % numBeams];
             const auto& b = g_beams[idx];
             auto& occ = g_occlusion[b.formID];
 
@@ -1245,31 +1349,26 @@ void LootBeamRenderer::Draw() {
     }
     s_maxTotalRaysInFrame = (std::max)(s_maxTotalRaysInFrame,
                                        discoveryRaysThisFrame + raysCastThisFrame);
-
-    const auto design = static_cast<LootBeamDesigns::Design>(
-        std::clamp(settings->lootBeamDesign, 0, 1));
+    beamLaps.Mark("rays");
     for (const auto& b : g_beams) {
         const float dx = b.position.x - playerPos.x;
         const float dy = b.position.y - playerPos.y;
         const float distM = std::sqrt(dx * dx + dy * dy) / Settings::kUnitsPerMeter;
 
         auto& occ = g_occlusion[b.formID];
+        const float slotStep = fadeDt / kSlotFadeSecs;
+        occ.slotVisible = std::clamp(occ.slotVisible + (occ.hasSlot ? slotStep : -slotStep), 0.0f, 1.0f);
+        if (!occ.inView || occ.slotVisible <= 0.0f) continue;
         occ.admissionProgress = std::clamp(
             occ.admissionProgress + fadeDt / kAdmissionRevealSecs, 0.0f, 1.0f);
         const float admissionReveal = occ.admissionProgress * occ.admissionProgress *
                                       (3.0f - 2.0f * occ.admissionProgress);
-        RE::NiPoint3 basePos = b.position;
-        bool modelAnchorUsed = false;
-        if (b.category == EntityMarkerSource::Category::LooseLoot) {
-            if (const auto it = g_renderModelAnchors.find(b.formID); it != g_renderModelAnchors.end()) {
-                basePos = it->second;
-                modelAnchorUsed = true;
-            }
-        }
+        const RE::NiPoint3 basePos = BeamBase(b);
+        const bool modelAnchorUsed = b.category == EntityMarkerSource::Category::LooseLoot &&
+                                     g_renderModelAnchors.contains(b.formID);
         const RE::NiPoint3 topPos{
             basePos.x, basePos.y,
-            basePos.z + settings->lootBeamLengthUnits *
-                LootBeamDesigns::LengthScale(design) * admissionReveal };
+            basePos.z + fullLength * admissionReveal };
 
         const float activationGoal = b.formID == activationTarget ? 0.0f : 1.0f;
         const float fadeSecs = activationGoal == 0.0f
@@ -1335,7 +1434,7 @@ void LootBeamRenderer::Draw() {
 
         const float occMul = 1.0f - occ.blocked;
         const float alphaScale = std::clamp(settings->lootBeamBrightness, 0.10f, 1.0f) *
-                                 occMul * activationAlpha * admissionReveal;
+                                 occMul * activationAlpha * admissionReveal * occ.slotVisible;
 
         if (s_logDrawPass) {
             SKSE::log::info("LootBeam DRAW SUCCESS: formID={:08X} dist={:.1f}m baseScr=({:.0f},{:.0f}) topScr=({:.0f},{:.0f}) alphaScale={:.2f} activationAlpha={:.2f} reveal={:.2f} anchorSource={} anchorZ={:.2f}",

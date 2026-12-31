@@ -24,6 +24,7 @@ public:
 
     void SaveLocalMapLegend();
     void SaveLastSeenVersion();
+    void SavePictureFolder();
 
     std::int32_t listPanelKey      = 0x2E;  // C
     std::int32_t listPanelModifier = 0;
@@ -601,6 +602,7 @@ public:
     bool navRimPngiiColors = true;
     bool navDoorDestinationIcons = false;
     std::int32_t navGlanceDoorIconSize = 28;
+    std::int32_t navGlancePlayerArrowSize = 26;
     std::int32_t navInspectDoorIconSize = 32;
     bool navRimMode[11] = { true, true, true, true, true, true, true, true, false, false, true };
 
@@ -778,6 +780,7 @@ public:
     bool         autoPictures        = true;
     std::int32_t takePictureKey      = 0;
     std::int32_t takePictureModifier = 0;
+    std::string  pictureFolder = "Documents\\My Games\\Skyrim Special Edition\\SKSE\\CustomMarkers Pictures";
 
     ImU32 FavBadgeCol()  const { return IM_COL32(favBadgeColorR, favBadgeColorG, favBadgeColorB, favBadgeColorA); }
     ImU32 NoteBadgeCol() const { return IM_COL32(noteBadgeColorR, noteBadgeColorG, noteBadgeColorB, noteBadgeColorA); }

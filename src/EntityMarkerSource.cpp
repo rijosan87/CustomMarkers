@@ -457,6 +457,14 @@ namespace {
     }
 }
 
+bool IsAboveFloorCut(const EntityMarker& a_marker, float a_cutZ) {
+    const bool followsCut = a_marker.category == Category::Container ||
+                            a_marker.category == Category::LooseLoot ||
+                            a_marker.category == Category::Ingredient ||
+                            a_marker.category == Category::Corpse;
+    return followsCut && a_marker.position.z > a_cutZ;
+}
+
 std::vector<EntityMarker> Collect(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_playerPos,
                                   float a_revealRadius, bool a_requireLOS,
                                   FilterFn a_filter, DiscoveryRayBudget* a_rayBudget) {

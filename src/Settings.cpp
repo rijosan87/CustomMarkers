@@ -562,6 +562,7 @@ void Settings::Load() {
     navRimPngiiColors = (ini.GetLongValue("NavigationOverlay", "RimPngiiColors", navRimPngiiColors ? 1L : 0L) != 0);
     navDoorDestinationIcons = (ini.GetLongValue("NavigationOverlay", "DoorDestinationIcons", navDoorDestinationIcons ? 1L : 0L) != 0);
     navGlanceDoorIconSize = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlanceDoorIconSize", navGlanceDoorIconSize)), 6, 48);
+    navGlancePlayerArrowSize = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "GlancePlayerArrowSize", navGlancePlayerArrowSize)), 10, 48);
     navInspectDoorIconSize = std::clamp(static_cast<int>(ini.GetLongValue("NavigationOverlay", "InspectDoorIconSize", navInspectDoorIconSize)), 12, 80);
     for (std::size_t i = 0; i < std::size(navRimMode); ++i) {
         const std::string key = std::string("RimShow") + MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
@@ -711,6 +712,11 @@ void Settings::Load() {
     autoPictures = (ini.GetLongValue("Markers", "AutoPictures", autoPictures ? 1L : 0L) != 0);
     takePictureKey = static_cast<std::int32_t>(ini.GetLongValue("Markers", "TakePictureKeyDIK", takePictureKey));
     takePictureModifier = static_cast<std::int32_t>(ini.GetLongValue("Markers", "TakePictureModifier", takePictureModifier));
+    if (const std::string folder = ini.GetValue("Markers", "PictureFolder", ""); !folder.empty()) {
+        pictureFolder = folder;
+    } else {
+        SavePictureFolder();
+    }
     // Old ImageWidth was a fraction; not migrated, it would read as a px minimum.
     markerImageMinWidth = std::clamp(static_cast<int>(ini.GetLongValue("Markers", "ImageMinWidth", markerImageMinWidth)), 0, 800);
     markerImageAlpha = std::clamp(static_cast<float>(ini.GetLongValue("Markers", "ImageAlpha", static_cast<long>(markerImageAlpha * 100.0f + 0.5f))) / 100.0f, 0.0f, 1.0f);
@@ -1056,6 +1062,7 @@ void Settings::Save() {
     ini.SetLongValue("NavigationOverlay", "RimPngiiColors", navRimPngiiColors ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "DoorDestinationIcons", navDoorDestinationIcons ? 1L : 0L);
     ini.SetLongValue("NavigationOverlay", "GlanceDoorIconSize", navGlanceDoorIconSize);
+    ini.SetLongValue("NavigationOverlay", "GlancePlayerArrowSize", navGlancePlayerArrowSize);
     ini.SetLongValue("NavigationOverlay", "InspectDoorIconSize", navInspectDoorIconSize);
     for (std::size_t i = 0; i < std::size(navRimMode); ++i) {
         const std::string key = std::string("RimShow") + MarkerFilterHook::GetModeName(static_cast<MarkerFilterHook::FocusMode>(i));
@@ -1158,6 +1165,7 @@ void Settings::Save() {
     ini.SetLongValue("Markers", "AutoPictures", autoPictures ? 1L : 0L);
     ini.SetLongValue("Markers", "TakePictureKeyDIK", takePictureKey);
     ini.SetLongValue("Markers", "TakePictureModifier", takePictureModifier);
+    ini.SetValue("Markers", "PictureFolder", pictureFolder.c_str());
     ini.SetLongValue("Markers", "ImageMinWidth", markerImageMinWidth);
     ini.Delete("Markers", "ImageWidth");
     ini.SetLongValue("Markers", "ImageAlpha", static_cast<long>(markerImageAlpha * 100.0f + 0.5f));
@@ -1272,6 +1280,32 @@ void Settings::SaveLastSeenVersion() {
     }
     if (const SI_Error rc = ini.SaveFile(path.c_str()); rc < SI_OK) {
         logger::error("Failed to save CustomMarkers.ini last seen version to '{}': SimpleIni error {}",
+                      path.string(), rc);
+    }
+}
+
+void Settings::SavePictureFolder() {
+    const auto path = GetIniPath();
+
+    CSimpleIniA ini;
+    ini.SetUnicode();
+    if (!fs::exists(path)) {
+        Save();
+        return;
+    }
+    if (const SI_Error rc = ini.LoadFile(path.c_str()); rc < SI_OK) {
+        logger::error("Refusing to overwrite unreadable CustomMarkers.ini at '{}': SimpleIni error {}",
+                      path.string(), rc);
+        return;
+    }
+
+    ini.SetValue("Markers", "PictureFolder", pictureFolder.c_str());
+
+    if (!EnsureIniDirectory(path)) {
+        return;
+    }
+    if (const SI_Error rc = ini.SaveFile(path.c_str()); rc < SI_OK) {
+        logger::error("Failed to save CustomMarkers.ini picture folder to '{}': SimpleIni error {}",
                       path.string(), rc);
     }
 }

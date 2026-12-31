@@ -1,3 +1,15 @@
+# Version 1.4.1
+
+## Features
+
+- **Mini Radar:** New Player Arrow Size slider.
+
+## Fixes
+
+- **Floor Slice:** Item, container and corpse icons from floors above you are now hidden too.
+- **Loot Beams:** Lighter on FPS near many bodies, and at most 24 beams show on screen at once, nearest first.
+- **Marker Pictures:** Saved in your Documents folder instead of MO2's Overwrite, or in any folder set with `PictureFolder` in `CustomMarkers.ini`.
+
 # Version 1.4.0
 
 ## Features

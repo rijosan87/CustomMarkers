@@ -10,6 +10,7 @@
 
 #include <DirectXTex.h>
 #include <Windows.h>
+#include <ShlObj.h>
 #include <imgui.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -24,7 +25,8 @@ namespace MarkerSnapshots {
     namespace {
         using Clock = std::chrono::steady_clock;
 
-        constexpr const wchar_t* kFolder      = L"Data\\Interface\\CustomMarkers\\Images\\Auto";
+        constexpr const wchar_t*   kOldFolder       = L"Data\\Interface\\CustomMarkers\\Images\\Auto";
+        constexpr std::string_view kDocumentsPrefix = "Documents\\";
         constexpr const char*    kDraftSuffix = "_draft";
 
         constexpr auto        kPickInterval  = std::chrono::milliseconds(500);
@@ -152,9 +154,53 @@ namespace MarkerSnapshots {
             return std::format("{}_{:08x}", plugin, a_marker->GetLocalFormID());
         }
 
-        std::filesystem::path PathOf(const std::string& a_key, Grade a_grade) {
-            const std::string name = a_key + (a_grade == Grade::kDraft ? kDraftSuffix : "") + ".jpg";
-            return std::filesystem::path(kFolder) / name;
+        std::wstring Widen(const std::string& a_utf8) {
+            const int    size = static_cast<int>(a_utf8.size());
+            std::wstring wide(MultiByteToWideChar(CP_UTF8, 0, a_utf8.data(), size, nullptr, 0), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, a_utf8.data(), size, wide.data(), static_cast<int>(wide.size()));
+            return wide;
+        }
+
+        std::filesystem::path InDocuments(const std::string& a_rest) {
+            wchar_t*      documents = nullptr;
+            const HRESULT hr        = SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents);
+            std::filesystem::path folder;
+            if (SUCCEEDED(hr) && documents) folder = documents;
+            CoTaskMemFree(documents);
+            if (folder.empty()) return kOldFolder;
+            return folder / Widen(a_rest);
+        }
+
+        const std::filesystem::path& PictureFolder() {
+            static const std::filesystem::path folder = [] {
+                std::string picked = Settings::GetSingleton()->pictureFolder;
+                std::erase(picked, '"');
+                std::ranges::replace(picked, '/', '\\');
+                const bool inDocuments = _strnicmp(picked.c_str(), kDocumentsPrefix.data(), kDocumentsPrefix.size()) == 0;
+                auto       path        = inDocuments ? InDocuments(picked.substr(kDocumentsPrefix.size())) : std::filesystem::path(Widen(picked));
+                const auto text        = path.u8string();
+                logger::info("Snapshots: pictures are saved in {}", std::string(text.begin(), text.end()));
+                return path;
+            }();
+            return folder;
+        }
+
+        std::string FileNameOf(const std::string& a_key, Grade a_grade) {
+            return a_key + (a_grade == Grade::kDraft ? kDraftSuffix : "") + ".jpg";
+        }
+
+        std::filesystem::path SavedPathOf(const std::string& a_key, Grade a_grade) {
+            const auto name = FileNameOf(a_key, a_grade);
+            auto       path = PictureFolder() / name;
+            std::error_code ec;
+            return std::filesystem::exists(path, ec) ? path : std::filesystem::path(kOldFolder) / name;
+        }
+
+        void RemoveDrafts(const std::string& a_key) {
+            const auto name = FileNameOf(a_key, Grade::kDraft);
+            std::error_code ec;
+            std::filesystem::remove(PictureFolder() / name, ec);
+            std::filesystem::remove(std::filesystem::path(kOldFolder) / name, ec);
         }
 
         Grade SavedGrade(const std::string& a_key) {
@@ -163,10 +209,9 @@ namespace MarkerSnapshots {
             return it != s_index.end() ? it->second : Grade::kNone;
         }
 
-        void ListSavedPictures() {
-            std::unordered_map<std::string, Grade> found;
+        void ListFolder(const std::filesystem::path& a_folder, std::unordered_map<std::string, Grade>& a_found) {
             std::error_code ec;
-            for (std::filesystem::directory_iterator it(kFolder, ec), end; !ec && it != end; it.increment(ec)) {
+            for (std::filesystem::directory_iterator it(a_folder, ec), end; !ec && it != end; it.increment(ec)) {
                 const std::wstring wide = it->path().filename().wstring();
                 if (!std::ranges::all_of(wide, [](wchar_t c) { return c < 0x80; })) continue;
                 std::string name;
@@ -178,9 +223,15 @@ namespace MarkerSnapshots {
                     name.resize(name.size() - std::strlen(kDraftSuffix));
                     grade = Grade::kDraft;
                 }
-                auto& saved = found[name];
+                auto& saved = a_found[name];
                 saved = (std::max)(saved, grade);
             }
+        }
+
+        void ListSavedPictures() {
+            std::unordered_map<std::string, Grade> found;
+            ListFolder(PictureFolder(), found);
+            ListFolder(kOldFolder, found);
             logger::info("Snapshots: {} saved pictures", found.size());
             {
                 std::scoped_lock lock(s_lock);
@@ -537,12 +588,12 @@ namespace MarkerSnapshots {
             Finished done;
             done.key = a_request.key;
             std::error_code ec;
-            std::filesystem::create_directories(kFolder, ec);
+            std::filesystem::create_directories(PictureFolder(), ec);
             MakeOpaque(*a_frame.GetImage(0, 0, 0));
             const bool ready = SUCCEEDED(DirectX::Resize(*a_frame.GetImage(0, 0, 0), kWidthPx, kHeightPx, DirectX::TEX_FILTER_FANT, sized)) &&
                                AddMips(*sized.GetImage(0, 0, 0), done.image);
-            if (ready && WriteJpeg(*sized.GetImage(0, 0, 0), PathOf(a_request.key, a_request.grade))) {
-                if (a_request.grade == Grade::kGood) std::filesystem::remove(PathOf(a_request.key, Grade::kDraft), ec);
+            if (ready && WriteJpeg(*sized.GetImage(0, 0, 0), PictureFolder() / FileNameOf(a_request.key, a_request.grade))) {
+                if (a_request.grade == Grade::kGood) RemoveDrafts(a_request.key);
                 logger::info("Snapshots: saved {} for {}, {}", a_request.key, a_request.name,
                              a_request.grade == Grade::kGood ? "good" : "draft");
                 UploadOnWorker(done);
@@ -568,7 +619,7 @@ namespace MarkerSnapshots {
             done.key      = a_key;
             done.fromDisk = true;
             const auto flags = DirectX::WIC_FLAGS_FORCE_RGB | DirectX::WIC_FLAGS_IGNORE_SRGB;
-            const bool ok = SUCCEEDED(DirectX::LoadFromWICFile(PathOf(a_key, a_grade).c_str(), flags, nullptr, file)) &&
+            const bool ok = SUCCEEDED(DirectX::LoadFromWICFile(SavedPathOf(a_key, a_grade).c_str(), flags, nullptr, file)) &&
                             AddMips(*file.GetImage(0, 0, 0), done.image);
             if (ok) UploadOnWorker(done);
             {

@@ -1086,6 +1086,7 @@ namespace SettingsMenuFramework {
             SectionLabel(LocalizationManager::Get("Settings.GlanceSectionIcons").c_str());
             const bool pinSizeChanged = ImGuiMCP::SliderInt((LocalizationManager::Get("Settings.PinSize") + "##glance").c_str(), &settings->navGlancePinSize, 6, 24);
             ImGuiMCP::SliderInt((LocalizationManager::Get("Settings.ActorDotSize") + "##glance").c_str(), &settings->navGlanceActorDotSize, 2, 16);
+            ImGuiMCP::SliderInt(LocalizationManager::Get("Settings.PlayerArrowSize").c_str(), &settings->navGlancePlayerArrowSize, 10, 48);
             if (pinSizeChanged && radarLayout >= 0) settings->ApplyGlanceLayout(radarLayout);
             ImGuiMCP::SliderInt((LocalizationManager::Get("Settings.EntityIconSize") + "##glance").c_str(), &settings->navGlanceEntityIconSize, 12, 48);
             ImGuiMCP::BeginDisabled(!settings->navDoorDestinationIcons);
@@ -1365,6 +1366,7 @@ namespace SettingsMenuFramework {
             { "Inspect", "Look at a marker or door to set a route to it, and step through loot, containers, corpses, ingredients and people." },
             { "New Look", "New fonts, Legend icon styles, and one shared style for the List panel and both Legends." },
             { "Controller", "Works across the map panels, Inspect and the settings window. Typing notes still needs a keyboard." },
+            { "Marker Pictures", "Saved in your Documents folder, so MO2's Overwrite stays clean. Pick another folder with PictureFolder in CustomMarkers.ini." },
             { "Settings", "Reorganised so each panel, the Mini Radar and Inspect have their options in one place." },
         };
 
