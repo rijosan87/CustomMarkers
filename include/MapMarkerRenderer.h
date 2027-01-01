@@ -176,6 +176,7 @@ private:
     bool          _destRowValid = false;
     Rect2D        _destRowRect{};
     RE::NiPoint3  _destRowPos{};
+    std::optional<Rect2D> _destRemoveRect;
 
     std::atomic<std::uint32_t> _pendingPanTarget{ 0 };
     std::atomic<RE::FormID>    _pendingPanFavTarget{ 0 };

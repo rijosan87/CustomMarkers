@@ -2671,6 +2671,7 @@ void MapMarkerRenderer::DrawListPanel() {
         _rowNoteIds.clear();   _rowNoteRects.clear();   _rowNoteDeleteRects.clear();
         _rowQuestIds.clear();  _rowQuestRects.clear();  _rowQuestPositions.clear();
         _destRowValid = false;
+        _destRemoveRect.reset();
         _pendingControllerTab.store(-1);
         return;
     }
@@ -2778,6 +2779,7 @@ void MapMarkerRenderer::DrawListPanel() {
         _rowNoteIds.clear();   _rowNoteRects.clear();   _rowNoteDeleteRects.clear();
         _rowQuestIds.clear();  _rowQuestRects.clear();  _rowQuestPositions.clear();
         _destRowValid = false;
+        _destRemoveRect.reset();
         _pendingControllerTab.store(-1);
         return;
     }
@@ -3103,6 +3105,7 @@ void MapMarkerRenderer::DrawListPanel() {
     bool         destRowValid = false;
     Rect2D       destRowRect{};
     RE::NiPoint3 destRowPos{};
+    std::optional<Rect2D> destRemoveRect;
     if (activeTab == ListTab::Overview && settings->listShowOverview) {
         y += pad;
         if ((y + headerH > rowsTop) && (y < mx.y)) {
@@ -3124,9 +3127,10 @@ void MapMarkerRenderer::DrawListPanel() {
                             LocalizationManager::Get("ListPanel.NoDestination").c_str());
             } else {
                 // Blue-tinted background so destination is clearly identified, brighter on hover
-                const bool rowHovered = destRow.canPan && cursorInRowsX &&
-                                        mouse.y >= bandTop && mouse.y <= bandBottom;
-                if (rowHovered) MapDraw::MarkCursorHot();
+                const bool cursorInRow = cursorInRowsX && mouse.y >= bandTop && mouse.y <= bandBottom;
+                const bool rowHovered = destRow.canPan && cursorInRow;
+                const bool delHovered = cursorInRow && mouse.x >= delBtnX0 && mouse.x <= delBtnX1;
+                if (rowHovered || delHovered) MapDraw::MarkCursorHot();
                 const ImU32 bgFill = rowHovered ? MapTheme::kDestRowBgHover : MapTheme::kDestRowBg;
                 dl->AddRectFilled(ImVec2(rowsLeft, bandTop),
                                   ImVec2(rowsRight, bandBottom),
@@ -3151,7 +3155,7 @@ void MapMarkerRenderer::DrawListPanel() {
 
                 // Match the larger PNG art on the left; keep its right edge fixed.
                 const float badgeSz = listPngIconSz;
-                const float badgeX1 = rowContentRight - delBtnPad;
+                const float badgeX1 = delBtnX0 - UIScale::Px(6.0f);
                 const float badgeX0 = badgeX1 - badgeSz;
                 const float badgeY  = RowTextY(y, badgeSz);
                 if (auto* destIcon = TextureManager::GetIconByName("destination")) {
@@ -3167,6 +3171,24 @@ void MapMarkerRenderer::DrawListPanel() {
                     TruncateRowTextToWidth(destRow.name, textRightEdge - nameX, bodyFS);
                 MapDraw::DrawTextShadowed(dl, ImGui::GetFont(), bodyFS,
                             ImVec2(nameX, RowTextY(y, bodyFS)), textCol, rowName.c_str());
+
+                // The only way to remove a destination that no marker on the map stands for.
+                const float delY0 = bandTop + delBtnPadY;
+                const float delY1 = bandBottom - delBtnPadY;
+                ImVec2 xSz = ImGui::CalcTextSize("X");
+                xSz.x *= bodyFS / baseFS;
+                xSz.y *= bodyFS / baseFS;
+                const ImVec2 xPos(delBtnX0 + (delBtnW - xSz.x) * 0.5f,
+                                  delY0   + (delY1 - delY0 - xSz.y) * 0.5f);
+                if (cursorInRow) {
+                    const ImU32 delFill = delHovered ? MapTheme::kRemoveBgHover : MapTheme::kRemoveBg;
+                    dl->AddRectFilled(ImVec2(delBtnX0, delY0), ImVec2(delBtnX1, delY1), delFill, UIScale::Px(2.0f));
+                    dl->AddRect(ImVec2(delBtnX0, delY0), ImVec2(delBtnX1, delY1), MapTheme::kRemoveBorder, UIScale::Px(2.0f), UIScale::Px(MapTheme::kBtnBorderW));
+                    dl->AddText(ImGui::GetFont(), bodyFS, xPos, MapTheme::kRemoveText, "X");
+                } else {
+                    dl->AddText(ImGui::GetFont(), bodyFS, xPos, MapTheme::kMutedText, "X");
+                }
+                destRemoveRect = { delBtnX0, delY0, delBtnX1, delY1 };
 
                 if (destRow.canPan) {
                     destRowValid = true;
@@ -3698,6 +3720,7 @@ void MapMarkerRenderer::DrawListPanel() {
     _destRowValid      = destRowValid;
     _destRowRect       = destRowRect;
     _destRowPos        = destRowPos;
+    _destRemoveRect    = destRemoveRect;
 }
 
 void MapMarkerRenderer::ShowListTab(ListTab tab) {
@@ -4016,6 +4039,15 @@ bool MapMarkerRenderer::TryHandlePanelClick() {
             const RE::FormID id = _rowNoteIds[i];
             logger::debug("[PanelClick] delete btn note row {} -> form id {}", i, id);
             MarkerManager::GetSingleton()->SetVanillaNote(id, ""); // empty erases
+            return true;
+        }
+    }
+
+    if (_destRemoveRect) {
+        const auto& r = *_destRemoveRect;
+        if (mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) {
+            logger::debug("[PanelClick] remove btn destination row");
+            MarkerManager::GetSingleton()->ClearDestination();
             return true;
         }
     }
