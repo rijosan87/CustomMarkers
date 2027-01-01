@@ -96,6 +96,9 @@ namespace {
     struct BeaconCache {
         RE::FormID  cellID         = 0;
         std::uint32_t destMarkerId = 0;  // 0 = none resolved
+        // Every vanilla destination has the same id: its place and name tell them apart.
+        RE::FormID  destWorldID    = 0;
+        std::string destNote;
         bool        hasDoor        = false;
         RE::NiPoint3 doorPos{};
         std::string note;
@@ -276,12 +279,16 @@ namespace {
 
             const bool keyChanged =
                 g_beaconCache.cellID != currentCell ||
-                g_beaconCache.destMarkerId != (destMarker ? destMarker->id : 0u);
+                g_beaconCache.destMarkerId != (destMarker ? destMarker->id : 0u) ||
+                (destMarker && (g_beaconCache.destWorldID != destMarker->worldSpaceID ||
+                                g_beaconCache.destNote != destMarker->note));
             if (keyChanged) {
                 g_beaconCache = {};
                 g_beaconCache.cellID       = currentCell;
                 g_beaconCache.destMarkerId = destMarker ? destMarker->id : 0u;
                 if (destMarker) {
+                    g_beaconCache.destWorldID = destMarker->worldSpaceID;
+                    g_beaconCache.destNote    = destMarker->note;
                     if (auto* exitDoor = FindExitDoorForWorldspaceLM(
                             player->GetParentCell(), destMarker->worldSpaceID)) {
                         const auto& loc = exitDoor->data.location;
