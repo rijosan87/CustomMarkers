@@ -122,7 +122,7 @@ struct VanillaDestination {
     RE::FormID   cellID       = 0;
     RE::NiPoint3 position{};
     std::string  name;               // display name, NO "[Destination] " prefix
-    RE::FormID   sourceFormID = 0;   // 0 only for a destination migrated from v6.
+    RE::FormID   sourceFormID = 0;   // 0 when set by another plugin (DestinationAPI) or migrated from v6.
     bool         active = false;     // false = no destination set
     bool         fromLocalDoor = false;
 };
@@ -172,6 +172,8 @@ public:
     bool IsVanillaDestFromLocalDoor() const;
     bool IsVanillaDestination(const std::string& name) const;
     void RemoveVanillaDestination();
+    // Only if it was set by another plugin, at that exact place. False: left alone.
+    bool RemoveForeignDestination(RE::FormID worldSpaceID, RE::FormID cellID, const RE::NiPoint3& position);
 
     // Name-agnostic. True when ANY vanilla destination is set.
     bool HasVanillaDestination() const;

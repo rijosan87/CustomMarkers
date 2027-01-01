@@ -41,6 +41,17 @@ The lists are read once at game start. Missing plugins and unresolved forms are 
 
 ---
 
+## For Mod Authors: Setting the Destination
+
+Another SKSE plugin can set the Custom Markers destination, so the player gets the beacon, route, radar and compass marker for a place that plugin found. Copy `include/CustomMarkersAPI.h` into your project:
+
+- `SetDestination`: a position, a worldspace or an interior cell, and a name. It replaces the current destination.
+- `ClearDestination`: clears the destination if it is still that one.
+
+Both return the result. `NotAvailable` means Custom Markers is missing or too old. With Map Takeover Off the request is refused (`MapOff`), because the game's own destination works then.
+
+---
+
 ## Building from Source
 
 ### Prerequisites

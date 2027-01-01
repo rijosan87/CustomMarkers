@@ -825,6 +825,16 @@ void MarkerManager::RemoveVanillaDestination() {
     _vanillaDest = {};
 }
 
+bool MarkerManager::RemoveForeignDestination(RE::FormID worldSpaceID, RE::FormID cellID, const RE::NiPoint3& position) {
+    std::unique_lock lock(_mutex);
+    if (!_vanillaDest.active || _vanillaDest.sourceFormID != 0 || _vanillaDest.worldSpaceID != worldSpaceID ||
+        _vanillaDest.cellID != cellID || _vanillaDest.position != position) {
+        return false;
+    }
+    _vanillaDest = {};
+    return true;
+}
+
 void MarkerManager::ClearDestination() {
     std::unique_lock lock(_mutex);
     _vanillaDest = {};
